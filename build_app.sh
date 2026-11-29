@@ -69,6 +69,9 @@ fi
 if [ -f "$DIR/assets/bg.jpg" ]; then
     cp "$DIR/assets/bg.jpg" "$RESOURCES_DIR/bg.jpg"
 fi
+if [ -f "$DIR/assets/developer_avatar.jpg" ]; then
+    cp "$DIR/assets/developer_avatar.jpg" "$RESOURCES_DIR/developer_avatar.jpg"
+fi
 
 # Copy SensMe Channel Cover Artworks
 if [ -d "$DIR/assets/SensMe Channel cover" ]; then

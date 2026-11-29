@@ -51,25 +51,59 @@ public struct AboutWalkmanStudioView: View {
     }
     
     private var appIcon: NSImage? {
-        if let icon = NSImage(named: NSImage.applicationIconName) {
-            return icon
-        }
         if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let img = NSImage(contentsOf: iconURL) {
+           let img = NSImage(contentsOfFile: iconURL.path) ?? NSImage(contentsOf: iconURL) {
             return img
         }
-        return NSImage(contentsOfFile: "assets/icon.png")
+        if let localIcon = NSImage(contentsOfFile: "assets/icon.png") {
+            return localIcon
+        }
+        if let localIcns = NSImage(contentsOfFile: "assets/AppIcon.icns") {
+            return localIcns
+        }
+        return NSImage(named: NSImage.applicationIconName)
     }
-    
-    private var appLogoImage: NSImage? {
-        if let bundleURL = Bundle.main.url(forResource: "walkman_logo_emblem", withExtension: "png"),
-           let img = NSImage(contentsOf: bundleURL) {
+
+    private var developerAvatarImage: NSImage? {
+        if let bundleURL = Bundle.main.url(forResource: "developer_avatar", withExtension: "jpg"),
+           let img = NSImage(contentsOfFile: bundleURL.path) ?? NSImage(contentsOf: bundleURL) {
             return img
         }
-        if let localImg = NSImage(contentsOfFile: "assets/walkman_logo_emblem.png") {
-            return localImg
+        return NSImage(contentsOfFile: "assets/developer_avatar.jpg")
+    }
+
+    private var developerAvatarView: some View {
+        AsyncImage(url: URL(string: "https://github.com/Jhay-EL.png?size=256")) { phase in
+            if case .success(let image) = phase {
+                image
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else if let fallback = developerAvatarImage {
+                Image(nsImage: fallback)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 50 / 255, green: 56 / 255, blue: 72 / 255),
+                            Color(red: 26 / 255, green: 28 / 255, blue: 38 / 255)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(WalkmanTheme.silverLight)
+                }
+            }
         }
-        return appIcon
+        .frame(width: 48, height: 48)
+        .clipShape(Circle())
+        .overlay(
+            Circle()
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        )
     }
     
     private func openURL(_ urlString: String) {
@@ -90,13 +124,7 @@ public struct AboutWalkmanStudioView: View {
             
             // Hero App Header (Apple macOS 27 Liquid Glass Style)
             VStack(spacing: 8) {
-                if let logo = appLogoImage {
-                    Image(nsImage: logo)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 92, height: 92)
-                        .shadow(color: Color.black.opacity(0.40), radius: 12, x: 0, y: 6)
-                } else if let icon = appIcon {
+                if let icon = appIcon {
                     Image(nsImage: icon)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -378,28 +406,7 @@ public struct AboutWalkmanStudioView: View {
                 // Developer Profile Hero Card
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 50 / 255, green: 56 / 255, blue: 72 / 255),
-                                            Color(red: 26 / 255, green: 28 / 255, blue: 38 / 255)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 48, height: 48)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                                )
-                            
-                            Image(systemName: "person.crop.circle.fill")
-                                .font(.system(size: 30))
-                                .foregroundStyle(WalkmanTheme.silverLight)
-                        }
+                        developerAvatarView
                         
                         VStack(alignment: .leading, spacing: 3) {
                             Text("John Lloyd Malabanan")
