@@ -111,7 +111,7 @@ Walkman Studio v3.1.3 refines the macOS desktop experience with a native Liquid 
 | **`Walkman-Studio-3.1.3-universal.dmg`** | Universal 2 (`arm64` + `x86_64`) | Universal package running natively on all Macs (macOS 13.0+) |
 
 ### Alternative Mirror
-* **Google Drive:** [Download Release Files on Google Drive](https://drive.google.com/drive/folders/1K_lnoAEbpX_2zY9xL1PG3zv0KOFlonR-?usp=share_link)
+* **Google Drive:** [Download Release Files on Google Drive](https://drive.google.com/drive/folders/1pnty8p0P32gqWK1hAaHdqQ1_joPbuOAq?usp=share_link)
 
 ---
 
@@ -184,7 +184,7 @@ cat << 'EOF' > "$DIST_DIR/RELEASE_NOTES.html"
 </table>
 
 <h3>Alternative Mirror</h3>
-<p><strong>Google Drive:</strong> <a href="https://drive.google.com/drive/folders/1K_lnoAEbpX_2zY9xL1PG3zv0KOFlonR-?usp=share_link" target="_blank" rel="noopener noreferrer">Download Release Files on Google Drive</a></p>
+<p><strong>Google Drive:</strong> <a href="https://drive.google.com/drive/folders/1pnty8p0P32gqWK1hAaHdqQ1_joPbuOAq?usp=share_link" target="_blank" rel="noopener noreferrer">Download Release Files on Google Drive</a></p>
 
 <hr>
 
