@@ -10,8 +10,8 @@ if [ -z "$SDKROOT" ] && [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.
 fi
 
 ARCH="${1:-universal}"
-VERSION="${2:-${WALKMAN_VERSION:-3.1.2}}"
-BUILD_NUM="${3:-${WALKMAN_BUILD_NUM:-312}}"
+VERSION="${2:-${WALKMAN_VERSION:-3.1.3}}"
+BUILD_NUM="${3:-${WALKMAN_BUILD_NUM:-313}}"
 
 APP_NAME="Walkman Studio"
 APP_BUNDLE="$DIR/$APP_NAME.app"

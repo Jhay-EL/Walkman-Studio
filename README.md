@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v3.1.2-brightgreen?style=for-the-badge" alt="Release v3.1.2" />
+  <img src="https://img.shields.io/badge/Release-v3.1.3-brightgreen?style=for-the-badge" alt="Release v3.1.3" />
   <img src="https://img.shields.io/badge/Platform-macOS%2013%2B-black?style=for-the-badge&logo=apple" alt="macOS 13+" />
   <img src="https://img.shields.io/badge/Language-Swift%205.9%2B-orange?style=for-the-badge&logo=swift" alt="Swift 5.9+" />
   <img src="https://img.shields.io/badge/Architecture-Universal%20(arm64%20%2F%20x86__64)-blue?style=for-the-badge" alt="Universal Architecture" />
@@ -28,9 +28,9 @@ A native macOS desktop app for managing **Classic Sony OS** and **Android** Sony
 
 | Package | Architecture | Supported Mac Models | Download |
 | :--- | :--- | :--- | :--- |
-| **Apple Silicon DMG** | `arm64` | Macs with M1, M2, M3, M4, M5, or M6 series chips | [Walkman-Studio-3.1.2-arm64.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.2/Walkman-Studio-3.1.2-arm64.dmg) |
-| **Intel Mac DMG** | `x86_64` | Intel-based MacBook, iMac, Mac mini, Mac Pro | [Walkman-Studio-3.1.2-intel.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.2/Walkman-Studio-3.1.2-intel.dmg) |
-| **Universal 2 DMG** | `arm64` + `x86_64` | Single native package for all Macs | [Walkman-Studio-3.1.2-universal.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.2/Walkman-Studio-3.1.2-universal.dmg) |
+| **Apple Silicon DMG** | `arm64` | Macs with M1, M2, M3, M4, M5, or M6 series chips | [Walkman-Studio-3.1.3-arm64.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-arm64.dmg) |
+| **Intel Mac DMG** | `x86_64` | Intel-based MacBook, iMac, Mac mini, Mac Pro | [Walkman-Studio-3.1.3-intel.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-intel.dmg) |
+| **Universal 2 DMG** | `arm64` + `x86_64` | Single native package for all Macs | [Walkman-Studio-3.1.3-universal.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-universal.dmg) |
 
 * **Alternative Mirror:** Standalone `.zip` archives, `.dmg` installers, and `SHA256SUMS.txt` are also hosted on the [Google Drive Mirror](https://drive.google.com/drive/folders/1K_lnoAEbpX_2zY9xL1PG3zv0KOFlonR-?usp=share_link).
 * **Choosing a build:** Pick `arm64` on Apple Silicon for the smallest download, `intel` on x86_64 Macs, or `universal` to cover both architectures.
@@ -43,25 +43,22 @@ A native macOS desktop app for managing **Classic Sony OS** and **Android** Sony
 
 ---
 
-## What's New in v3.1.2
+## What's New in v3.1.3
 
-### Artists Tab: Tactile Resizable Master Panel & Stutter-Free Resizing
-* **Adjustable Splitter with Min/Max Bounds:** Added a smooth, interactive resize divider between the left artist master list and right discography console with bounded limits (`160pt` – `400pt`) and persistent width storage. Double-click the splitter to instantly snap back to the default width (`205pt`).
-* **Zero-Stutter 60/120 FPS Resizing:** Eliminated drag lag and frame drops by decoupling `@AppStorage` disk synchronization to drag completion, suppressing implicit animation transactions during continuous drag, removing redundant layout passes, and isolating detail width tier transitions.
+### Liquid Glass Navigation & Window Polish
+* **Native Liquid Glass Sidebar:** Added macOS `NSVisualEffectView` translucent sidebar vibrancy with specular edge highlights, refined uppercase section headers, updated badge alignment, and a `268pt` fixed sidebar column.
+* **Global Autohiding Overlay Scrollbars:** Enforced `.overlay` scroller styling and autohiding behavior application-wide so scrollbars stay out of the way until scrolling regardless of system scrollbar preferences.
+* **Centered Modal Sheets & Native Window Controls:** Centered the About dialog and modal sheets cleanly over the full main window while preserving native macOS traffic light sizing and positioning.
+* **Refined Action Buttons:** Enlarged the Device Overview action controls (*Select Storage Folder...*, *Detect Drives*, *Mac Transfer Guide*) to `44pt` height with larger icons and typography, and restyled the Duplicates **Rescan** button from gold to Liquid Glass.
 
-### Album Metadata Editor: Batch Lyrics & SenseMe Acoustic Analysis
-* **Integrated Lyrics Fetching:** Easily fetch synchronized lyrics (`.lrc`) for either all tracks or specifically selected tracks in an album directly from within the Album Metadata Editor.
-* **Refined, Intuitive UI:** Polished lyrics fetching interface with direct row-level status indicators and selection actions.
-* **SenseMe Acoustic Analysis Reliability:** Fixed SenseMe analysis pipeline inside the Album Metadata Editor to correctly compute 12-Tone channels and energy ratings across album tracks.
+### About Walkman Studio Updates
+* **Original App Icon & Live GitHub Developer Avatar:** Updated the About header to load the bundled `AppIcon.icns` directly and display the developer's `@Jhay-EL` GitHub profile avatar via `AsyncImage` with an offline bundled fallback.
+* **Cleaner Header & Profile Card:** Removed the parenthetical build number from the version label, the architecture status pill in the header, and the `Creator` badge next to the developer name.
 
-### Albums Tab Navigation & App Start State
-* **Exact Scroll Position Retention:** Returning from an album detail view back to the *Albums* grid now accurately retains your previous scroll position instead of jumping back to the top.
-* **Default Inspector Panel State:** The track details inspector panel now defaults to closed on initial launch, providing an unobstructed full-width library view.
-
-### In-App Updater in About Walkman Studio
-* **One-Click In-App Updates:** Added an interactive **Updates** tab in *About Walkman Studio* that queries the latest GitHub Releases and Google Drive mirrors directly within the app.
-* **Architecture-Aware Downloads & Staging:** Automatically matches your Mac's running architecture (Apple Silicon `arm64`, Intel `x86_64`, or Universal 2), downloads the update with live progress indicators, verifies bundle signatures, and smoothly installs and relaunches with a single click.
-* **Update Notification Badges:** Displays a non-intrusive status pill in the toolbar and sidebar when a new release is available, linking directly to the update screen.
+### Media Engine & Build Pipeline
+* **Async AVAsset Modernization:** Replaced deprecated synchronous `AVAsset` `duration`, `metadata`, `dataValue`, and `tracks(withMediaType:)` calls with modern async `load(_:)` and `loadTracks(withMediaType:)` APIs in `AudioPlayerService`, `AudioTagger`, and `SenseMeEngine`.
+* **Branded DMG Installer:** Added custom `1x`/`2x` Retina background artwork and `dmgbuild` layout configuration (`660×400` canvas, `120pt` icons) for `.dmg` release packages.
+* **Release Build Reliability:** Resolved Swift release-mode type-checking timeouts in `DuplicatesView` and `TransferQueueItemEditorSheet`, and added an automatic CommandLineTools `SDKROOT` fallback in `build_app.sh` and `build_release.sh`.
 
 ---
 

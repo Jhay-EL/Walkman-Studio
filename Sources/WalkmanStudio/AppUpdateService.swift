@@ -347,17 +347,17 @@ public final class AppUpdateService: NSObject, ObservableObject {
     public var currentVersionString: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty ?? "3.1.2"
+            .nonEmpty ?? "3.1.3"
     }
 
     public var currentBuildNumberString: String {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nonEmpty ?? "312"
+            .nonEmpty ?? "313"
     }
 
     public var currentSemanticVersion: SemanticVersion {
-        SemanticVersion(currentVersionString) ?? SemanticVersion("3.1.2")!
+        SemanticVersion(currentVersionString) ?? SemanticVersion("3.1.3")!
     }
 
     public var runningBuildArchitecture: UpdateBuildArchitecture {
