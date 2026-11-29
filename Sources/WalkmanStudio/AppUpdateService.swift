@@ -700,14 +700,29 @@ public final class AppUpdateService: NSObject, ObservableObject {
                         self.state = .readyToInstall(release, stagedAppURL: stagedAppURL, checksumVerified: checksumVerified)
                         return
                     }
-                    NSApplication.shared.terminate(nil)
+                    Self.terminateApplicationForUpdate()
                 } else {
                     try Self.launchDetachedUpdaterScript(scriptURL: scriptURL)
-                    NSApplication.shared.terminate(nil)
+                    Self.terminateApplicationForUpdate()
                 }
             } catch {
                 self.state = .failed(message: "Could not install update: \(error.localizedDescription)")
             }
+        }
+    }
+
+    private static func terminateApplicationForUpdate() {
+        UserDefaults.standard.synchronize()
+        // Dismiss any active modal sheets (such as About Walkman Studio) so AppKit doesn't stall terminate(_:).
+        for window in NSApplication.shared.windows {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+            }
+        }
+        NSApplication.shared.terminate(nil)
+        // Safety net in case SwiftUI's sheet or runloop swallows terminate(_:).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            exit(0)
         }
     }
 
@@ -1112,13 +1127,30 @@ public final class AppUpdateService: NSObject, ObservableObject {
         exec >>"$LOG_FILE" 2>&1
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] Walkman Studio updater started (old PID=$PID)"
 
-        # Wait up to 30s for the running Walkman Studio process to terminate cleanly.
-        for _ in $(seq 1 300); do
+        # Wait up to 5s for the running Walkman Studio process to terminate cleanly.
+        for _ in $(seq 1 50); do
           if ! kill -0 "$PID" 2>/dev/null; then
             break
           fi
           sleep 0.1
         done
+
+        # Force-terminate if a modal sheet or runloop kept the old process alive.
+        if kill -0 "$PID" 2>/dev/null; then
+          echo "[$(date '+%Y-%m-%d %H:%M:%S')] Process $PID still running; sending SIGTERM"
+          kill -TERM "$PID" 2>/dev/null || true
+          for _ in $(seq 1 20); do
+            if ! kill -0 "$PID" 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+        fi
+        if kill -0 "$PID" 2>/dev/null; then
+          echo "[$(date '+%Y-%m-%d %H:%M:%S')] Process $PID did not exit; sending SIGKILL"
+          kill -KILL "$PID" 2>/dev/null || true
+          sleep 0.2
+        fi
 
         sleep \(relaunchDelaySeconds)
         mkdir -p "$(dirname "$TARGET_APP")"
@@ -1130,6 +1162,8 @@ public final class AppUpdateService: NSObject, ObservableObject {
 
         if /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"; then
           /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+          /usr/bin/touch "$TARGET_APP" 2>/dev/null || true
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
           rm -rf "$BACKUP_APP"
           rm -rf "$(dirname "$STAGED_APP")"
           echo "[$(date '+%Y-%m-%d %H:%M:%S')] Bundle replaced at $TARGET_APP"
@@ -1143,7 +1177,17 @@ public final class AppUpdateService: NSObject, ObservableObject {
           exit 1
         fi
 
-        /usr/bin/open -n "$TARGET_APP"
+        if [ "$(id -u)" -eq 0 ]; then
+          CONSOLE_UID="$(stat -f '%u' /dev/console 2>/dev/null || echo 0)"
+          if [ "$CONSOLE_UID" -ne 0 ]; then
+            /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open -n "$TARGET_APP" || /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/open "$TARGET_APP"
+          else
+            /usr/bin/open -n "$TARGET_APP" || /usr/bin/open "$TARGET_APP"
+          fi
+        else
+          /usr/bin/open -n "$TARGET_APP" || /usr/bin/open "$TARGET_APP"
+        fi
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Relaunch requested for $TARGET_APP"
         rm -f "$SCRIPT_PATH"
         """
     }

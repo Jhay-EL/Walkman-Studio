@@ -1068,60 +1068,340 @@ public struct AboutWalkmanStudioView: View {
 }
 
 // MARK: - Release Notes Formatter
+private enum ReleaseNotesParser {
+    private static let htmlBlockRegex = try! NSRegularExpression(
+        pattern: #"</?(?:h[1-6]|p|ul|ol|li|hr|br|table|thead|tbody|tr|th|td|strong|b|em|i|code|a)\b[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+
+    static func parseLines(_ rawNotes: String) -> [String] {
+        let normalized = rawNotes.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+        let markdown: String
+        if htmlBlockRegex.firstMatch(in: normalized, range: range) != nil {
+            markdown = convertHTMLToMarkdown(normalized)
+        } else {
+            markdown = convertMarkdownTables(normalized)
+        }
+        return markdown.components(separatedBy: .newlines)
+    }
+
+    private static func convertHTMLToMarkdown(_ html: String) -> String {
+        var text = html
+
+        // Convert <ol> blocks with numbered items before general <li> conversion.
+        text = replaceMatches(in: text, pattern: #"<ol\b[^>]*>(.*?)</ol>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { fullMatch, groups in
+            guard let inner = groups.first else { return fullMatch }
+            var index = 0
+            let numbered = replaceMatches(in: inner, pattern: #"<li\b[^>]*>(.*?)</li>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, liGroups in
+                index += 1
+                let item = collapseInlineWhitespace(liGroups.first ?? "")
+                return "\n\(index). \(item)\n"
+            }
+            return "\n\(numbered)\n"
+        }
+
+        // Convert <table> blocks into clean bullet rows, omitting header rows.
+        text = convertHTMLTables(text)
+
+        // Block-level elements
+        text = replacing(text, pattern: #"<hr\b[^>]*/?>"#, with: "\n---\n", options: [.caseInsensitive])
+        text = replacing(text, pattern: #"<br\b[^>]*/?>"#, with: "\n", options: [.caseInsensitive])
+
+        for level in 1...6 {
+            let prefix = String(repeating: "#", count: min(level, 3))
+            text = replaceMatches(in: text, pattern: #"<h\#(level)\b[^>]*>(.*?)</h\#(level)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+                let content = collapseInlineWhitespace(groups.first ?? "")
+                return "\n\(prefix) \(content)\n\n"
+            }
+        }
+
+        text = replaceMatches(in: text, pattern: #"<li\b[^>]*>(.*?)</li>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            let content = collapseInlineWhitespace(groups.first ?? "")
+            return "\n* \(content)\n"
+        }
+
+        text = replaceMatches(in: text, pattern: #"<p\b[^>]*>(.*?)</p>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            let content = collapseInlineWhitespace(groups.first ?? "")
+            return "\n\(content)\n\n"
+        }
+
+        // Inline elements
+        text = replaceMatches(in: text, pattern: #"<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            let href = groups.count > 0 ? groups[0] : ""
+            let label = groups.count > 1 ? collapseInlineWhitespace(groups[1]) : href
+            return "[\(label)](\(href))"
+        }
+        text = replaceMatches(in: text, pattern: #"<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            "**\(collapseInlineWhitespace(groups.first ?? ""))**"
+        }
+        text = replaceMatches(in: text, pattern: #"<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            "*\(collapseInlineWhitespace(groups.first ?? ""))*"
+        }
+        text = replaceMatches(in: text, pattern: #"<code\b[^>]*>(.*?)</code>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            "`\(collapseInlineWhitespace(groups.first ?? ""))`"
+        }
+
+        // Strip any remaining structural/unknown tags and decode HTML entities.
+        text = replacing(text, pattern: #"</?[a-zA-Z][^>]*>"#, with: "", options: [])
+        text = decodeHTMLEntities(text)
+        text = replacing(text, pattern: #"[ \t]+\n"#, with: "\n", options: [])
+        text = replacing(text, pattern: #"\n{3,}"#, with: "\n\n", options: [])
+        return collapseBlankLinesInsideLists(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func collapseBlankLinesInsideLists(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        var result: [String] = []
+        let isListItem: (String) -> Bool = { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("* ") || t.hasPrefix("- ") { return true }
+            if let dot = t.firstIndex(of: "."), !t[..<dot].isEmpty, t[..<dot].allSatisfy(\.isNumber) {
+                let after = t.index(after: dot)
+                return after < t.endIndex && t[after] == " "
+            }
+            return false
+        }
+        for i in lines.indices {
+            if lines[i].trimmingCharacters(in: .whitespaces).isEmpty,
+               let prev = result.last, isListItem(prev),
+               i + 1 < lines.count, isListItem(lines[i + 1]) {
+                continue
+            }
+            result.append(lines[i])
+        }
+        return result.joined(separator: "\n")
+    }
+
+    private static func convertHTMLTables(_ html: String) -> String {
+        replaceMatches(in: html, pattern: #"<table\b[^>]*>(.*?)</table>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, groups in
+            var inner = groups.first ?? ""
+            inner = replacing(inner, pattern: #"<thead\b[^>]*>.*?</thead>"#, with: "", options: [.caseInsensitive, .dotMatchesLineSeparators])
+            var rows: [String] = []
+            _ = replaceMatches(in: inner, pattern: #"<tr\b[^>]*>(.*?)</tr>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, trGroups in
+                let rowHTML = trGroups.first ?? ""
+                var cells: [String] = []
+                _ = replaceMatches(in: rowHTML, pattern: #"<td\b[^>]*>(.*?)</td>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) { _, tdGroups in
+                    let cell = collapseInlineWhitespace(tdGroups.first ?? "")
+                    if !cell.isEmpty { cells.append(cell) }
+                    return ""
+                }
+                if !cells.isEmpty {
+                    rows.append("* \(cells.joined(separator: " • "))")
+                }
+                return ""
+            }
+            return rows.isEmpty ? "" : "\n" + rows.joined(separator: "\n") + "\n\n"
+        }
+    }
+
+    private static func convertMarkdownTables(_ markdown: String) -> String {
+        let rawLines = markdown.components(separatedBy: .newlines)
+        var out: [String] = []
+        var i = 0
+        while i < rawLines.count {
+            let trimmed = rawLines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") {
+                // Skip header + separator row (e.g. | :--- | :--- |)
+                if i + 1 < rawLines.count {
+                    let next = rawLines[i + 1].trimmingCharacters(in: .whitespaces)
+                    if isMarkdownTableSeparator(next) {
+                        i += 2
+                        continue
+                    }
+                }
+                if isMarkdownTableSeparator(trimmed) {
+                    i += 1
+                    continue
+                }
+                let cells = trimmed
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "|"))
+                    .components(separatedBy: "|")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if !cells.isEmpty {
+                    out.append("* \(cells.joined(separator: " • "))")
+                }
+            } else {
+                out.append(rawLines[i])
+            }
+            i += 1
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private static func isMarkdownTableSeparator(_ line: String) -> Bool {
+        guard line.hasPrefix("|") && line.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|-: \t")
+        return line.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    private static func collapseInlineWhitespace(_ s: String) -> String {
+        replacing(s, pattern: #"\s+"#, with: " ", options: [])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func replacing(
+        _ input: String,
+        pattern: String,
+        with template: String,
+        options: NSRegularExpression.Options
+    ) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
+            return input
+        }
+        let range = NSRange(input.startIndex..<input.endIndex, in: input)
+        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: template)
+    }
+
+    private static func replaceMatches(
+        in input: String,
+        pattern: String,
+        options: NSRegularExpression.Options,
+        transform: (String, [String]) -> String
+    ) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
+            return input
+        }
+        let nsInput = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: nsInput.length))
+        guard !matches.isEmpty else { return input }
+
+        let result = NSMutableString()
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                result.append(nsInput.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            }
+            let fullMatch = nsInput.substring(with: match.range)
+            var groups: [String] = []
+            for idx in 1..<match.numberOfRanges {
+                let r = match.range(at: idx)
+                groups.append(r.location != NSNotFound ? nsInput.substring(with: r) : "")
+            }
+            result.append(transform(fullMatch, groups))
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < nsInput.length {
+            result.append(nsInput.substring(from: cursor))
+        }
+        return result as String
+    }
+
+    private static func decodeHTMLEntities(_ text: String) -> String {
+        let named: [(String, String)] = [
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&nbsp;", " "),
+            ("&ndash;", "–"),
+            ("&mdash;", "—"),
+            ("&times;", "×"),
+            ("&bull;", "•"),
+            ("&rsquo;", "’"),
+            ("&lsquo;", "‘"),
+            ("&rdquo;", "”"),
+            ("&ldquo;", "“")
+        ]
+        var decoded = text
+        for (entity, replacement) in named {
+            decoded = decoded.replacingOccurrences(of: entity, with: replacement)
+        }
+        decoded = replaceMatches(in: decoded, pattern: #"&#(\d+);"#, options: []) { full, groups in
+            guard let code = Int(groups.first ?? ""), let scalar = UnicodeScalar(code) else { return full }
+            return String(scalar)
+        }
+        decoded = replaceMatches(in: decoded, pattern: #"&#x([0-9a-fA-F]+);"#, options: []) { full, groups in
+            guard let code = Int(groups.first ?? "", radix: 16), let scalar = UnicodeScalar(code) else { return full }
+            return String(scalar)
+        }
+        return decoded
+    }
+}
+
 private struct ReleaseNotesFormattedView: View {
     let markdown: String
 
     var body: some View {
-        let lines = markdown.components(separatedBy: .newlines)
+        let lines = ReleaseNotesParser.parseLines(markdown)
         VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, rawLine in
-                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty {
-                    Spacer().frame(height: 2)
-                } else if trimmed.hasPrefix("### ") {
-                    Text(trimmed.dropFirst(4))
-                        .font(WalkmanFont.bodyBold)
-                        .foregroundStyle(WalkmanTheme.silverLight)
-                        .padding(.top, 4)
-                } else if trimmed.hasPrefix("## ") {
-                    Text(trimmed.dropFirst(3))
-                        .font(WalkmanFont.headline)
-                        .foregroundStyle(.primary)
-                        .padding(.top, 5)
-                } else if trimmed.hasPrefix("# ") {
-                    Text(trimmed.dropFirst(2))
-                        .font(WalkmanFont.title3)
-                        .foregroundStyle(.primary)
-                } else if trimmed.hasPrefix("* ") || trimmed.hasPrefix("- ") {
-                    HStack(alignment: .top, spacing: 7) {
-                        Text("•")
-                            .font(WalkmanFont.calloutBold)
-                            .foregroundStyle(WalkmanTheme.hiResGold)
-                        inlineMarkdownText(String(trimmed.dropFirst(2)))
-                    }
-                    .padding(.leading, 4)
-                } else {
-                    inlineMarkdownText(trimmed)
-                }
+                lineView(rawLine.trimmingCharacters(in: .whitespaces))
             }
         }
         .textSelection(.enabled)
     }
 
     @ViewBuilder
-    private func inlineMarkdownText(_ source: String) -> some View {
+    private func lineView(_ trimmed: String) -> some View {
+        if trimmed.isEmpty {
+            Spacer().frame(height: 2)
+        } else if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            Divider()
+                .overlay(Color.white.opacity(0.08))
+                .padding(.vertical, 4)
+        } else if trimmed.hasPrefix("### ") {
+            inlineMarkdownText(String(trimmed.dropFirst(4)), font: WalkmanFont.bodyBold, color: WalkmanTheme.silverLight)
+                .padding(.top, 4)
+        } else if trimmed.hasPrefix("## ") {
+            inlineMarkdownText(String(trimmed.dropFirst(3)), font: WalkmanFont.headline, color: .primary)
+                .padding(.top, 5)
+        } else if trimmed.hasPrefix("# ") {
+            inlineMarkdownText(String(trimmed.dropFirst(2)), font: WalkmanFont.title3, color: .primary)
+        } else if trimmed.hasPrefix("* ") || trimmed.hasPrefix("- ") {
+            HStack(alignment: .top, spacing: 7) {
+                Text("•")
+                    .font(WalkmanFont.calloutBold)
+                    .foregroundStyle(WalkmanTheme.hiResGold)
+                inlineMarkdownText(String(trimmed.dropFirst(2)))
+            }
+            .padding(.leading, 4)
+        } else if let (numberLabel, content) = orderedListParts(trimmed) {
+            HStack(alignment: .top, spacing: 7) {
+                Text(numberLabel)
+                    .font(WalkmanFont.calloutBold)
+                    .foregroundStyle(WalkmanTheme.hiResGold)
+                inlineMarkdownText(content)
+            }
+            .padding(.leading, 4)
+        } else {
+            inlineMarkdownText(trimmed)
+        }
+    }
+
+    private func orderedListParts(_ trimmed: String) -> (String, String)? {
+        guard let dotIdx = trimmed.firstIndex(of: ".") else { return nil }
+        let prefix = trimmed[..<dotIdx]
+        guard !prefix.isEmpty, prefix.allSatisfy(\.isNumber) else { return nil }
+        let afterDot = trimmed.index(after: dotIdx)
+        guard afterDot < trimmed.endIndex, trimmed[afterDot] == " " else { return nil }
+        let contentStart = trimmed.index(after: afterDot)
+        return ("\(prefix).", String(trimmed[contentStart...]))
+    }
+
+    @ViewBuilder
+    private func inlineMarkdownText(
+        _ source: String,
+        font: Font = WalkmanFont.callout,
+        color: Color = .secondary
+    ) -> some View {
         if let attr = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
             Text(attr)
-                .font(WalkmanFont.callout)
-                .foregroundStyle(.secondary)
+                .font(font)
+                .foregroundStyle(color)
+                .tint(WalkmanTheme.hiResGold)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             Text(source)
-                .font(WalkmanFont.callout)
-                .foregroundStyle(.secondary)
+                .font(font)
+                .foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
