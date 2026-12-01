@@ -170,24 +170,7 @@ public struct AboutWalkmanStudioView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.horizontal, 24)
-            
-            Divider()
-                .overlay(Color.white.opacity(0.08))
-                .padding(.top, 8)
-            
-            // Bottom Action Footer
-            HStack(alignment: .center) {
-                Text("Sony & Walkman are registered trademarks of Sony Group Corporation.")
-                    .font(WalkmanFont.monoSmall)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                
-                Spacer()
-                
-                PrimaryDoneButton(action: onDismiss)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
+            .padding(.bottom, 20)
         }
         // Studio Window Dimensions (Optimized macOS Modal Layout)
         .frame(width: 780, height: 650)
@@ -1641,23 +1624,6 @@ private struct TactileLinkButton: View {
             }
             if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-    }
-}
-
-// MARK: - Primary Done Button
-private struct PrimaryDoneButton: View {
-    let action: () -> Void
-    
-    var body: some View {
-        Button(action: action) {
-            Text("Done")
-                .font(WalkmanFont.calloutBold)
-                .foregroundStyle(WalkmanTheme.silverLight)
-                .padding(.horizontal, 24)
-                .frame(height: 36)
-        }
-        .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 18))
-        .keyboardShortcut(.defaultAction)
     }
 }
 
