@@ -24,6 +24,7 @@ public struct DuplicatesView: View {
     // Active modal action sheet state
     @State private var activeModalAction: DuplicateModalAction? = nil
     @State private var isProcessing: Bool = false
+    @State private var deletionErrorMessage: String? = nil
 
     public init(
         drives: [WalkmanDrive],
@@ -82,6 +83,8 @@ public struct DuplicatesView: View {
             return Color.blue
         case .strayCopy:
             return Color.purple
+        case .filenameCopy:
+            return Color.mint
         case .crossDrive:
             return WalkmanTheme.hiResGold
         case .crossAlbum:
@@ -145,10 +148,49 @@ public struct DuplicatesView: View {
             }
         }
         .background(WalkmanTheme.background)
+        .overlay(alignment: .bottom) {
+            if isProcessing {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(WalkmanTheme.silverLight)
+                    Text("Removing duplicate files...")
+                        .font(WalkmanFont.calloutMedium)
+                        .foregroundStyle(WalkmanTheme.silverLight)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.85))
+                .shadow(color: Color.black.opacity(0.35), radius: 12, y: 4)
+                .padding(.bottom, 24)
+            }
+        }
         .task {
             if finder.duplicateGroups.isEmpty && !finder.isScanning {
                 _ = await finder.scanForDuplicates(drives: drives)
             }
+        }
+        .onChange(of: drives.map(\.mountPoint)) { _, _ in
+            if !finder.isScanning {
+                Task {
+                    _ = await finder.scanForDuplicates(drives: drives)
+                }
+            }
+        }
+        .alert(
+            "Unable to Delete Duplicate",
+            isPresented: Binding(
+                get: { deletionErrorMessage != nil },
+                set: { if !$0 { deletionErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                deletionErrorMessage = nil
+            }
+        } message: {
+            Text(deletionErrorMessage ?? "")
         }
         .sheet(item: $activeModalAction) { action in
             DuplicateResolutionSheet(
@@ -289,8 +331,8 @@ public struct DuplicatesView: View {
                 .foregroundStyle(WalkmanTheme.silverLight)
             }
             .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 19))
-            .disabled(finder.isScanning)
-            .opacity(finder.isScanning ? 0.6 : 1.0)
+            .disabled(finder.isScanning || isProcessing)
+            .opacity((finder.isScanning || isProcessing) ? 0.6 : 1.0)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -455,6 +497,8 @@ public struct DuplicatesView: View {
             .padding(.top, 24)
             .padding(.bottom, 88)
         }
+        .disabled(isProcessing)
+        .opacity(isProcessing ? 0.72 : 1.0)
     }
 
     // MARK: - Empty & Loading States
@@ -470,7 +514,7 @@ public struct DuplicatesView: View {
                     .font(WalkmanFont.title3)
                     .foregroundStyle(.white)
 
-                Text("Comparing audio tags, duration, and file sizes across Internal Flash and MicroSD expansion...")
+                Text("Comparing file hashes, FLAC audio checksums, ISRC tags, and metadata within each storage volume...")
                     .font(WalkmanFont.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -499,7 +543,7 @@ public struct DuplicatesView: View {
                     .font(WalkmanFont.title2)
                     .foregroundStyle(.white)
 
-                Text("Your Sony Walkman library is completely clean. No duplicate tracks detected across Internal Storage and MicroSD expansion.")
+                Text("Your library is clean. No redundant duplicate tracks were detected on any connected Walkman drive or local library folder.")
                     .font(WalkmanFont.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -541,16 +585,35 @@ public struct DuplicatesView: View {
 
     // MARK: - Actions
     private func deleteItem(_ item: DuplicateTrackItem) {
+        guard !isProcessing else { return }
+        isProcessing = true
         Task {
-            _ = await finder.deleteDuplicateItem(item)
-            onLibraryChanged?()
+            let deleted = await finder.deleteDuplicateItem(item)
+            await MainActor.run {
+                isProcessing = false
+                if deleted {
+                    onLibraryChanged?()
+                } else {
+                    deletionErrorMessage = "Could not delete \"\(item.track.filename)\". Check that the storage volume is connected and writable."
+                }
+            }
         }
     }
 
     private func keepItem(_ item: DuplicateTrackItem, in group: DuplicateGroup) {
+        guard !isProcessing else { return }
+        isProcessing = true
         Task {
-            await finder.keepOnly(item: item, in: group)
-            onLibraryChanged?()
+            let result = await finder.keepOnly(item: item, in: group)
+            await MainActor.run {
+                isProcessing = false
+                if result.deleted > 0 {
+                    onLibraryChanged?()
+                }
+                if result.failed > 0 {
+                    deletionErrorMessage = "Failed to delete \(result.failed) duplicate copy(ies) for \"\(group.title)\". Check that the storage volume is connected and writable."
+                }
+            }
         }
     }
 
@@ -560,13 +623,27 @@ public struct DuplicatesView: View {
     }
 
     private func resolveBatchQuality(groups: [DuplicateGroup]) {
+        guard !isProcessing else { return }
+        isProcessing = true
         Task {
+            var totalDeleted = 0
+            var totalFailed = 0
             for group in groups {
                 if let best = group.suggestedItemToKeep {
-                    await finder.keepOnly(item: best, in: group)
+                    let result = await finder.keepOnly(item: best, in: group)
+                    totalDeleted += result.deleted
+                    totalFailed += result.failed
                 }
             }
-            onLibraryChanged?()
+            await MainActor.run {
+                isProcessing = false
+                if totalDeleted > 0 {
+                    onLibraryChanged?()
+                }
+                if totalFailed > 0 {
+                    deletionErrorMessage = "Removed \(totalDeleted) file(s), but \(totalFailed) file(s) could not be deleted. Check that the storage volume is connected and writable."
+                }
+            }
         }
     }
 }
@@ -602,6 +679,8 @@ private struct DuplicateGroupCard: View {
             return Color(red: 130/255, green: 200/255, blue: 255/255)
         case .strayCopy:
             return Color(red: 205/255, green: 165/255, blue: 255/255)
+        case .filenameCopy:
+            return Color(red: 120/255, green: 230/255, blue: 210/255)
         case .crossDrive:
             return WalkmanTheme.hiResGold
         case .crossAlbum:
@@ -2118,10 +2197,10 @@ public struct DuplicateResolutionSheet: View {
                     accentColor: WalkmanTheme.silverMuted
                 )
                 MetricChip(
-                    icon: item.isMicroSD ? "sdcard" : "internaldrive",
-                    label: "Keep Drive",
+                    icon: item.isMicroSD ? "sdcard" : (item.driveType == .local ? "folder.fill" : "internaldrive"),
+                    label: "Keep Storage",
                     value: item.driveName,
-                    accentColor: item.isMicroSD ? Color.blue : WalkmanTheme.silverLight
+                    accentColor: item.isMicroSD ? Color.blue : (item.driveType == .local ? Color(red: 120/255, green: 230/255, blue: 210/255) : WalkmanTheme.silverLight)
                 )
             }
 
@@ -2165,7 +2244,7 @@ public struct DuplicateResolutionSheet: View {
 
                     VStack(alignment: .trailing, spacing: 4) {
                         HStack(spacing: 6) {
-                            DriveBadgeView(isMicroSD: item.isMicroSD, driveName: item.driveName)
+                            DriveBadgeView(driveType: item.driveType, driveName: item.driveName)
                             FormatPill(track: item.track)
                         }
 
@@ -2214,7 +2293,7 @@ public struct DuplicateResolutionSheet: View {
 
                                 Spacer(minLength: 8)
 
-                                DriveBadgeView(isMicroSD: other.isMicroSD, driveName: other.driveName)
+                                DriveBadgeView(driveType: other.driveType, driveName: other.driveName)
                                 FormatPill(track: other.track)
 
                                 Text(formatBytes(other.track.sizeBytes))
@@ -2346,6 +2425,25 @@ public struct DuplicateResolutionSheet: View {
             }
 
             // Notice card
+            if groups.contains(where: { $0.matchReason == .crossAlbum }) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.orange)
+                    Text("Cross-Album Mode Active: Some listed duplicates belong to different albums or compilations. Auto-resolving will remove lower-quality copies from those albums.")
+                        .font(WalkmanFont.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.85)
+                )
+            }
+
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 13))
@@ -2398,7 +2496,7 @@ public struct DuplicateResolutionSheet: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    DriveBadgeView(isMicroSD: item.isMicroSD, driveName: item.driveName)
+                    DriveBadgeView(driveType: item.driveType, driveName: item.driveName)
                     FormatPill(track: item.track)
                     Text(formatBytes(item.track.sizeBytes))
                         .font(WalkmanFont.monoSmall)
@@ -2453,10 +2551,32 @@ public struct DuplicateResolutionSheet: View {
         }
     }
 
+    private var footerStorageNotice: String {
+        switch action {
+        case .deleteSingle(let item):
+            return item.driveType == .local
+                ? "Changes are written directly to your Local Library folder."
+                : "Changes are written directly to your Sony Walkman storage."
+        case .keepSingle(let item, _):
+            return item.driveType == .local
+                ? "Changes are written directly to your Local Library folder."
+                : "Changes are written directly to your Sony Walkman storage."
+        case .batchQualityResolve(let groups):
+            let hasLocal = groups.contains { $0.items.contains { $0.driveType == .local } }
+            let hasWalkman = groups.contains { $0.items.contains { $0.driveType != .local } }
+            if hasLocal && !hasWalkman {
+                return "Changes are written directly to your Local Library folders."
+            } else if hasLocal && hasWalkman {
+                return "Changes are written directly to your Walkman storage and Local Library."
+            }
+            return "Changes are written directly to your Sony Walkman storage."
+        }
+    }
+
     // MARK: - Footer
     private var footerBar: some View {
         HStack(alignment: .center) {
-            Text("Changes are written directly to your Sony Walkman storage.")
+            Text(footerStorageNotice)
                 .font(WalkmanFont.monoSmall)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -2640,20 +2760,52 @@ private struct MetricChip: View {
 
 // MARK: - Drive Badge View
 private struct DriveBadgeView: View {
-    let isMicroSD: Bool
+    let driveType: DriveType
     let driveName: String
+
+    private var iconName: String {
+        switch driveType {
+        case .microsd: return "sdcard"
+        case .local: return "folder.fill"
+        case .internal: return "internaldrive"
+        }
+    }
+
+    private var labelText: String {
+        switch driveType {
+        case .microsd: return "MicroSD"
+        case .local: return driveName.isEmpty ? "Local" : driveName
+        case .internal: return driveName.isEmpty ? "Internal" : driveName
+        }
+    }
+
+    private var foregroundColor: Color {
+        switch driveType {
+        case .microsd: return Color.blue
+        case .local: return Color(red: 120/255, green: 230/255, blue: 210/255)
+        case .internal: return WalkmanTheme.silverLight
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch driveType {
+        case .microsd: return Color.blue.opacity(0.18)
+        case .local: return Color(red: 120/255, green: 230/255, blue: 210/255).opacity(0.16)
+        case .internal: return Color.white.opacity(0.10)
+        }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: isMicroSD ? "sdcard" : "internaldrive")
+            Image(systemName: iconName)
                 .font(.system(size: 10))
-            Text(isMicroSD ? "MicroSD" : driveName)
+            Text(labelText)
                 .font(WalkmanFont.badge)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2.5)
-        .background(isMicroSD ? Color.blue.opacity(0.18) : Color.white.opacity(0.10))
-        .foregroundStyle(isMicroSD ? Color.blue : WalkmanTheme.silverLight)
+        .background(backgroundColor)
+        .foregroundStyle(foregroundColor)
         .clipShape(Capsule())
     }
 }

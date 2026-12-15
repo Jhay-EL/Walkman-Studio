@@ -23,6 +23,7 @@ public enum DuplicateMatchReason: String, CaseIterable, Identifiable, Sendable {
     case isrcMatch = "Official Master (ISRC Match)"
     case sameAlbum = "Same Album Copy"
     case strayCopy = "Untagged / Stray Copy"
+    case filenameCopy = "Filename Copy Match"
     case crossDrive = "Cross-Drive Redundant"
     case crossAlbum = "Cross-Album Match"
 
@@ -35,6 +36,7 @@ public enum DuplicateMatchReason: String, CaseIterable, Identifiable, Sendable {
         case .isrcMatch: return "seal.fill"
         case .sameAlbum: return "rectangle.stack.fill"
         case .strayCopy: return "folder.badge.questionmark"
+        case .filenameCopy: return "doc.badge.ellipsis"
         case .crossDrive: return "arrow.triangle.2.circlepath"
         case .crossAlbum: return "music.note.list"
         }
@@ -59,9 +61,9 @@ public enum DuplicateDetectionScope: String, CaseIterable, Identifiable, Sendabl
     public var description: String {
         switch self {
         case .exactSameAlbum:
-            return "Safe: Matches identical files, duplicate tracks within the same album, stray copies, and cross-drive redundant songs without breaking complete albums."
+            return "Safe: Matches identical files, bit-exact audio, duplicate tracks within the same album, and stray/copy-suffixed files on the same storage without breaking complete albums."
         case .crossAlbum:
-            return "Loose: Matches identical song titles across different releases (Studio Albums, Singles, Greatest Hits, and Compilations). Deleting tracks may leave albums incomplete."
+            return "Loose: Matches identical song titles across different releases (Studio Albums, Singles, Greatest Hits, and Compilations) on the same storage. Deleting tracks may leave albums incomplete."
         }
     }
 }
@@ -80,10 +82,15 @@ public struct DuplicateGroup: Identifiable, Hashable, Sendable {
     }
 
     public var hasQualityDifference: Bool {
-        guard let first = items.first else { return false }
-        return items.dropFirst().contains {
-            DuplicateFinderService.hasQualityDifference(between: first.track, and: $0.track)
+        guard items.count > 1 else { return false }
+        for i in 0..<items.count {
+            for j in (i + 1)..<items.count {
+                if DuplicateFinderService.hasQualityDifference(between: items[i].track, and: items[j].track) {
+                    return true
+                }
+            }
         }
+        return false
     }
 
     public var totalSizeBytes: Int64 {
@@ -170,6 +177,7 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
 
     private var cachedTracks: [Track] = []
     private var cachedDrives: [WalkmanDrive] = []
+    private var recomputeTask: Task<Void, Never>?
 
     private init() {}
 
@@ -205,7 +213,6 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
             score += min(track.bitrateKbps, 500)
         }
 
-        if track.hasArtwork { score += 100 }
         return score
     }
 
@@ -471,10 +478,11 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
         let lower = text.lowercased()
         let keywords = [
             "live", "acoustic", "remix", "instrumental", "orchestral", "demo",
-            "tayong lahat", "radio edit", "extended", "piano version", "unplugged"
+            "radio edit", "extended", "piano version", "unplugged"
         ]
         for kw in keywords {
-            if lower.contains(kw) {
+            let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: kw) + #"\b"#
+            if lower.range(of: pattern, options: .regularExpression) != nil {
                 return kw
             }
         }
@@ -483,23 +491,35 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
 
     /// Re-evaluates duplicate groups in-memory using the current detection scope
     public func recomputeGroups() {
-        guard !cachedTracks.isEmpty else { return }
-        let tracks = cachedTracks
-        let drives = cachedDrives
+        recomputeTask?.cancel()
         let scope = detectionScope
 
-        Task.detached(priority: .userInitiated) {
-            let groups = Self.computeDuplicateGroups(tracks: tracks, drives: drives, scope: scope)
+        recomputeTask = Task { @MainActor in
+            guard !self.cachedTracks.isEmpty else { return }
+            let tracks = self.cachedTracks
+            let drives = self.cachedDrives
+            self.isScanning = true
+
+            let groups = await Task.detached(priority: .userInitiated) {
+                Self.computeDuplicateGroups(tracks: tracks, drives: drives, scope: scope)
+            }.value
+
+            guard !Task.isCancelled, self.detectionScope == scope else {
+                if !Task.isCancelled {
+                    self.isScanning = false
+                }
+                return
+            }
+
             let crossCount = groups.filter { $0.isCrossDrive }.count
             let qualityCount = groups.filter { $0.hasQualityDifference }.count
             let recoverable = groups.reduce(0) { $0 + $1.recoverableBytes }
 
-            await MainActor.run {
-                Self.shared.duplicateGroups = groups
-                Self.shared.totalRecoverableBytes = recoverable
-                Self.shared.crossDriveCount = crossCount
-                Self.shared.qualityDifferenceCount = qualityCount
-            }
+            self.duplicateGroups = groups
+            self.totalRecoverableBytes = recoverable
+            self.crossDriveCount = crossCount
+            self.qualityDifferenceCount = qualityCount
+            self.isScanning = false
         }
     }
 
@@ -589,15 +609,15 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
         drives: [WalkmanDrive],
         scope: DuplicateDetectionScope = .exactSameAlbum
     ) -> [DuplicateGroup] {
-        // Build drive lookup
-        var driveMap: [String: WalkmanDrive] = [:]
-        for drive in drives {
-            driveMap[drive.mountPoint] = drive
-        }
+        // Sort drives by longest mountPoint first so nested or prefix-similar paths resolve accurately
+        let sortedDrives = drives.sorted { $0.mountPoint.count > $1.mountPoint.count }
 
         func resolveDrive(for track: Track) -> (name: String, type: DriveType, mountPoint: String) {
-            for drive in drives {
-                if track.fullPath.hasPrefix(drive.mountPoint) {
+            for drive in sortedDrives {
+                let normalizedMount = drive.mountPoint.hasSuffix("/")
+                    ? String(drive.mountPoint.dropLast())
+                    : drive.mountPoint
+                if track.fullPath == normalizedMount || track.fullPath.hasPrefix(normalizedMount + "/") {
                     return (drive.name, drive.type, drive.mountPoint)
                 }
             }
@@ -608,7 +628,7 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
             if track.fullPath.hasPrefix("/Volumes/") {
                 return ("Internal Flash", .internal, "/Volumes/WALKMAN")
             }
-            return ("Local Library", .local, (track.fullPath as NSString).deletingLastPathComponent)
+            return ("Local Library", .local, "local::library")
         }
 
         func makeItem(_ track: Track) -> DuplicateTrackItem {
@@ -789,7 +809,7 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
             var clusters: [[Track]] = []
             for track in unassigned {
                 var placed = false
-                let v1 = extractVersionTag(from: "\(track.title) \(track.album) \(track.fullPath)")
+                let v1 = extractVersionTag(from: "\(track.title) \(track.album)")
                 for i in 0..<clusters.count {
                     let leader = clusters[i][0]
 
@@ -805,7 +825,7 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
                         guard aIsCopy || leaderIsCopy || md5Match else { continue }
                     }
 
-                    let v2 = extractVersionTag(from: "\(leader.title) \(leader.album) \(leader.fullPath)")
+                    let v2 = extractVersionTag(from: "\(leader.title) \(leader.album)")
                     guard v1 == v2 else { continue }
 
                     if track.durationSeconds <= 0 || leader.durationSeconds <= 0 ||
@@ -860,10 +880,10 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
 
             for u in unknowns {
                 guard !assignedPaths.contains(u.fullPath) else { continue }
-                let vU = extractVersionTag(from: "\(u.title) \(u.album) \(u.fullPath)")
+                let vU = extractVersionTag(from: "\(u.title) \(u.album)")
                 let matchingTagged = tagged.filter { t in
                     guard !assignedPaths.contains(t.fullPath) else { return false }
-                    let vT = extractVersionTag(from: "\(t.title) \(t.album) \(t.fullPath)")
+                    let vT = extractVersionTag(from: "\(t.title) \(t.album)")
                     guard vU == vT else { return false }
                     if u.durationSeconds > 0 && t.durationSeconds > 0 {
                         guard abs(u.durationSeconds - t.durationSeconds) <= 1.5 else { return false }
@@ -954,7 +974,7 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
                         title: cleanTitle,
                         artist: cleanArtist,
                         album: first.album,
-                        matchReason: .exactFile,
+                        matchReason: .filenameCopy,
                         items: items
                     ))
                 }
@@ -980,10 +1000,10 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
                 var clusters: [[Track]] = []
                 for track in unassigned {
                     var placed = false
-                    let v1 = extractVersionTag(from: "\(track.title) \(track.album) \(track.fullPath)")
+                    let v1 = extractVersionTag(from: "\(track.title) \(track.album)")
                     for i in 0..<clusters.count {
                         let leader = clusters[i][0]
-                        let v2 = extractVersionTag(from: "\(leader.title) \(leader.album) \(leader.fullPath)")
+                        let v2 = extractVersionTag(from: "\(leader.title) \(leader.album)")
                         guard v1 == v2 else { continue }
 
                         // Tier 1a: ISRC check
@@ -1113,28 +1133,28 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
         return cleaned.split(separator: " ").joined(separator: " ")
     }
 
-    /// Deletes a specific duplicate copy from the device
+    /// Deletes a specific duplicate copy from the device or local library
     public func deleteDuplicateItem(_ item: DuplicateTrackItem) async -> Bool {
         let path = item.track.fullPath
 
-        // 1. Physical removal
+        // 1. Physical removal — abort state mutations if file deletion failed
         let success = await WalkmanEngine.shared.deleteTrackFile(atPath: path)
+        guard success else {
+            return false
+        }
+
         LibraryScanner.shared.removeFromCache(fullPath: path)
         CoverArtCache.shared.invalidate(forFullPath: path, artist: item.track.primaryArtist, album: item.track.album)
+
+        // 2. Update local library, playback, caches, and in-memory state on MainActor
         await MainActor.run {
             LocalMusicLibraryService.shared.deleteTrack(track: item.track, moveToTrash: false)
-        }
+            self.cachedTracks.removeAll(where: { $0.fullPath == path })
 
-        // 2. Remove from cachedTracks
-        self.cachedTracks.removeAll(where: { $0.fullPath == path })
+            if AudioPlayerService.shared.currentTrack?.fullPath == path {
+                AudioPlayerService.shared.stopAndClear()
+            }
 
-        // 3. Stop playback if this track is playing
-        if AudioPlayerService.shared.currentTrack?.fullPath == path {
-            AudioPlayerService.shared.stopAndClear()
-        }
-
-        // 4. Update in-memory state
-        await MainActor.run {
             var updatedGroups: [DuplicateGroup] = []
             for var group in self.duplicateGroups {
                 group.items.removeAll(where: { $0.track.fullPath == path })
@@ -1148,14 +1168,23 @@ public final class DuplicateFinderService: ObservableObject, @unchecked Sendable
             self.qualityDifferenceCount = updatedGroups.filter { $0.hasQualityDifference }.count
         }
 
-        return success
+        return true
     }
 
-    /// Keeps a single chosen copy in a group and deletes all other duplicate copies
-    public func keepOnly(item: DuplicateTrackItem, in group: DuplicateGroup) async {
+    /// Keeps a single chosen copy in a group and deletes all other duplicate copies.
+    /// Returns the count of deleted and failed items.
+    @discardableResult
+    public func keepOnly(item: DuplicateTrackItem, in group: DuplicateGroup) async -> (deleted: Int, failed: Int) {
         let itemsToDelete = group.items.filter { $0.track.fullPath != item.track.fullPath }
+        var deletedCount = 0
+        var failedCount = 0
         for toDelete in itemsToDelete {
-            _ = await deleteDuplicateItem(toDelete)
+            if await deleteDuplicateItem(toDelete) {
+                deletedCount += 1
+            } else {
+                failedCount += 1
+            }
         }
+        return (deletedCount, failedCount)
     }
 }
