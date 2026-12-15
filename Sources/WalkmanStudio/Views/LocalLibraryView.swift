@@ -84,6 +84,7 @@ public struct LocalLibraryView: View {
     var onGoToTransfer: (() -> Void)? = nil
     var onEditAlbum: ((AlbumItem) -> Void)? = nil
     var onTransferComplete: (() -> Void)? = nil
+    var onOpenSyncSheet: (() -> Void)? = nil
 
     private static let defaultSongsSortOrder = [
         KeyPathComparator(\Track.artist),
@@ -155,7 +156,8 @@ public struct LocalLibraryView: View {
         onTrimCutTrack: ((Track) -> Void)? = nil,
         onGoToTransfer: (() -> Void)? = nil,
         onEditAlbum: ((AlbumItem) -> Void)? = nil,
-        onTransferComplete: (() -> Void)? = nil
+        onTransferComplete: (() -> Void)? = nil,
+        onOpenSyncSheet: (() -> Void)? = nil
     ) {
         self.tracks = tracks
         self.folders = folders
@@ -171,6 +173,7 @@ public struct LocalLibraryView: View {
         self.onGoToTransfer = onGoToTransfer
         self.onEditAlbum = onEditAlbum
         self.onTransferComplete = onTransferComplete
+        self.onOpenSyncSheet = onOpenSyncSheet
     }
 
     private var mappedAlbumSortOption: AlbumSortOption {
@@ -1008,6 +1011,23 @@ public struct LocalLibraryView: View {
             .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 18))
             .disabled(currentTabTracks.isEmpty || isPreparingLyricsSheet)
             .help("LRC Fetcher: Batch fetch and sync .LRC lyrics for Local Music Library tracks")
+
+            if !drives.isEmpty, let openSync = onOpenSyncSheet {
+                Button(action: openSync) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(WalkmanTheme.hiResGold)
+                        Text("Sync to Walkman")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                }
+                .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 18))
+                .help("Configure and sync selected Local Library albums with your connected Sony Walkman")
+            }
 
             importFolderButton
         }

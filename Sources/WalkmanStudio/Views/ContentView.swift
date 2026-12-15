@@ -39,6 +39,11 @@ public struct ContentView: View {
     @State private var showAboutSheet: Bool = false
     @State private var aboutInitialTab: AboutTab = .developerSupport
     @State private var showManageFoldersSheet: Bool = false
+    @State private var showLocalSyncSheet: Bool = false
+    @State private var pendingSyncBannerPlan: SyncDiffPlan? = nil
+    @State private var pendingSyncBannerDrive: WalkmanDrive? = nil
+    @State private var autoSyncedMountsThisSession: Set<String> = []
+    @ObservedObject private var syncService = LocalLibrarySyncService.shared
     @State private var trackToEdit: Track? = nil
     @State private var trackListToEdit: [Track] = []
     @State private var trackToTrimCut: Track? = nil
@@ -262,6 +267,9 @@ public struct ContentView: View {
             self.cachedLanguageTracks = []
             self.libraryStats = (0, 0, 0, 0, 0)
             self.driveCache.removeAll()
+            self.autoSyncedMountsThisSession.removeAll()
+            self.pendingSyncBannerPlan = nil
+            self.pendingSyncBannerDrive = nil
             self.isEjecting = false
             if let current = AudioPlayerService.shared.currentTrack, !localLibrary.tracks.contains(where: { $0.id == current.id }) {
                 AudioPlayerService.shared.stopAndClear()
@@ -273,6 +281,11 @@ public struct ContentView: View {
             // Clean up unmounted drives from driveCache
             let currentMounts = Set(detected.map { $0.mountPoint })
             self.driveCache = self.driveCache.filter { currentMounts.contains($0.key) }
+            self.autoSyncedMountsThisSession = self.autoSyncedMountsThisSession.intersection(currentMounts)
+            if let bannerMount = self.pendingSyncBannerDrive?.mountPoint, !currentMounts.contains(bannerMount) {
+                self.pendingSyncBannerPlan = nil
+                self.pendingSyncBannerDrive = nil
+            }
 
             // 1. Maintain active device if still connected, otherwise pick first
             if let current = activeDevice, let stillPresent = detectedDevices.first(where: { $0.id == current.id }) {
@@ -417,11 +430,47 @@ public struct ContentView: View {
                 self.cachedLanguageTracks = precomputedLanguage
                 self.libraryStats = stats
                 self.isScanning = false
+                self.evaluateLocalLibrarySyncIfNeeded(drive: drive, walkmanTracks: result.tracks)
             }
 
             let allDrives = self.drives
             Task {
                 _ = await DuplicateFinderService.shared.scanForDuplicates(drives: allDrives)
+            }
+        }
+    }
+
+    private func evaluateLocalLibrarySyncIfNeeded(drive: WalkmanDrive, walkmanTracks: [Track]) {
+        guard !syncService.isSyncing, !localLibrary.tracks.isEmpty else { return }
+        let devName = activeDevice?.specificModel ?? deviceInfo?.specificModel
+        guard let profile = syncService.existingProfile(for: devName, drive: drive), profile.isConfigured else {
+            return
+        }
+
+        let locTracks = localLibrary.tracks
+        Task.detached(priority: .utility) {
+            let plan = LocalLibrarySyncService.computeDiff(
+                profile: profile,
+                localTracks: locTracks,
+                walkmanTracks: walkmanTracks,
+                targetDrive: drive
+            )
+            guard plan.hasChanges else { return }
+
+            await MainActor.run {
+                if profile.autoSyncOnConnect && !self.autoSyncedMountsThisSession.contains(drive.mountPoint) {
+                    self.autoSyncedMountsThisSession.insert(drive.mountPoint)
+                    Task {
+                        _ = await self.syncService.executeSync(profile: profile, plan: plan, targetDrive: drive)
+                        await MainActor.run {
+                            self.refreshDrives()
+                            self.refreshLibrary()
+                        }
+                    }
+                } else {
+                    self.pendingSyncBannerPlan = plan
+                    self.pendingSyncBannerDrive = drive
+                }
             }
         }
     }
@@ -1224,6 +1273,9 @@ public struct ContentView: View {
                                 },
                                 onTransferComplete: {
                                     self.refreshLibrary()
+                                },
+                                onOpenSyncSheet: {
+                                    self.showLocalSyncSheet = true
                                 }
                             )
 
@@ -1500,6 +1552,84 @@ public struct ContentView: View {
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                         
+                        // Floating Local Library Sync Ready / Progress Banner (only when sync popup sheet is closed)
+                        if syncService.isSyncing && !showLocalSyncSheet {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(syncService.syncStatusText)
+                                    .font(WalkmanFont.calloutMedium)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text("\(Int(syncService.syncProgress * 100))%")
+                                    .font(WalkmanFont.monoSmall)
+                                    .foregroundStyle(WalkmanTheme.hiResGold)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().strokeBorder(WalkmanTheme.hiResGold.opacity(0.35), lineWidth: 0.85))
+                            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                            .padding(.bottom, 86)
+                        } else if let plan = pendingSyncBannerPlan, let syncDrive = pendingSyncBannerDrive, plan.hasChanges {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(WalkmanTheme.hiResGold)
+
+                                Text("Local Sync ready for \(syncDrive.name): +\(plan.tracksToAdd.count) / -\(plan.tracksToRemove.count)")
+                                    .font(WalkmanFont.calloutMedium)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+
+                                Button("Sync Now") {
+                                    let devName = activeDevice?.specificModel ?? deviceInfo?.specificModel
+                                    let prof = syncService.profile(for: devName, drive: syncDrive)
+                                    self.pendingSyncBannerPlan = nil
+                                    self.pendingSyncBannerDrive = nil
+                                    Task {
+                                        _ = await syncService.executeSync(profile: prof, plan: plan, targetDrive: syncDrive)
+                                        await MainActor.run {
+                                            self.refreshDrives()
+                                            self.refreshLibrary()
+                                        }
+                                    }
+                                }
+                                .font(WalkmanFont.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(Color(red: 20/255, green: 20/255, blue: 24/255))
+                                .buttonStyle(LiquidGlassButtonStyle(variant: .prominent, cornerRadius: 12))
+
+                                Button("Configure") {
+                                    self.showLocalSyncSheet = true
+                                }
+                                .font(WalkmanFont.caption)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(WalkmanTheme.silverLight)
+                                .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 12))
+
+                                Button(action: {
+                                    self.pendingSyncBannerPlan = nil
+                                    self.pendingSyncBannerDrive = nil
+                                }) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(WalkmanTheme.silverMuted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.85))
+                            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                            .padding(.bottom, 86)
+                        }
+
                         // Audio Preview & Playback Bar (Floating Liquid Glass Container)
                         HStack {
                             Spacer(minLength: 0)
@@ -1704,6 +1834,26 @@ public struct ContentView: View {
         .sheet(isPresented: $showManageFoldersSheet) {
             ManageLocalFoldersSheet(
                 onDismiss: { showManageFoldersSheet = false }
+            )
+        }
+        .sheet(isPresented: $showLocalSyncSheet) {
+            LocalLibrarySyncSheet(
+                drives: activeDevice?.drives ?? drives,
+                initialDrive: activeDrive ?? drives.first,
+                deviceName: activeDevice?.specificModel ?? deviceInfo?.specificModel,
+                localTracks: localLibrary.tracks,
+                localAlbums: localLibrary.precomputedAlbums,
+                walkmanTracks: tracks,
+                walkmanTracksProvider: { drv in
+                    self.driveCache[drv.mountPoint]?.tracks ?? LibraryScanner.shared.loadCachedTracks(forMount: drv.mountPoint)
+                },
+                onSyncCompleted: {
+                    self.pendingSyncBannerPlan = nil
+                    self.pendingSyncBannerDrive = nil
+                    self.refreshDrives()
+                    self.refreshLibrary()
+                },
+                onDismiss: { showLocalSyncSheet = false }
             )
         }
         .sheet(isPresented: $showingMtpHelpSheet) {
