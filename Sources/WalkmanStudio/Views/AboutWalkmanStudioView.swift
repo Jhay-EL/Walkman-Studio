@@ -713,7 +713,7 @@ public struct AboutWalkmanStudioView: View {
                         .background(Color.white.opacity(0.03))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                    case .failed(let message):
+                    case .failed(let message, _, _):
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 13))
@@ -945,7 +945,13 @@ public struct AboutWalkmanStudioView: View {
         case .verifying(let rel, _): return "Preparing \(rel.tagName)..."
         case .readyToInstall(let rel, _, _): return "\(rel.tagName) Ready to Install"
         case .installing(let rel): return "Installing \(rel.tagName)..."
-        case .failed: return "Update Check Failed"
+        case .failed(_, let stage, _):
+            switch stage {
+            case .check: return "Update Check Failed"
+            case .download: return "Update Download Failed"
+            case .verification: return "Update Verification Failed"
+            case .install: return "Update Installation Failed"
+            }
         }
     }
 
@@ -1034,13 +1040,24 @@ public struct AboutWalkmanStudioView: View {
                     updateService.installAndRelaunch()
                 }
             }
-        case .failed:
-            TactileActionButton(
-                title: "Retry Check",
-                icon: "arrow.clockwise",
-                isAccent: false
-            ) {
-                updateService.checkForUpdates(userInitiated: true)
+        case .failed(_, let stage, let release):
+            if let rel = release, stage != .check {
+                TactileActionButton(
+                    title: "Retry Download",
+                    icon: "arrow.clockwise",
+                    isAccent: true,
+                    accentColor: WalkmanTheme.hiResGold
+                ) {
+                    updateService.downloadAndStageUpdate(rel)
+                }
+            } else {
+                TactileActionButton(
+                    title: "Retry Check",
+                    icon: "arrow.clockwise",
+                    isAccent: false
+                ) {
+                    updateService.checkForUpdates(userInitiated: true)
+                }
             }
         }
     }

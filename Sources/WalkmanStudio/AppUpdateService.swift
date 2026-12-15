@@ -210,6 +210,13 @@ public struct UpdateInstallTarget: Equatable, Sendable {
     public let requiresPrivilegeCheckNote: Bool
 }
 
+public enum AppUpdateFailureStage: Equatable, Sendable {
+    case check
+    case download
+    case verification
+    case install
+}
+
 public enum AppUpdateState: Equatable {
     case idle
     case checking
@@ -219,7 +226,7 @@ public enum AppUpdateState: Equatable {
     case verifying(UpdateReleaseInfo, stage: String)
     case readyToInstall(UpdateReleaseInfo, stagedAppURL: URL, checksumVerified: Bool)
     case installing(UpdateReleaseInfo)
-    case failed(message: String)
+    case failed(message: String, stage: AppUpdateFailureStage = .check, release: UpdateReleaseInfo? = nil)
 }
 
 public enum AppUpdateError: LocalizedError {
@@ -301,6 +308,8 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
             finishOnce(.failure(error))
+        } else {
+            finishOnce(.failure(AppUpdateError.invalidResponse("Download completed without producing a file.")))
         }
     }
 }
@@ -339,6 +348,7 @@ public final class AppUpdateService: NSObject, ObservableObject {
 
     private var activeDownloadTask: URLSessionDownloadTask?
     private var activeDownloadSession: URLSession?
+    private var downloadTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
     private var lastProgressEmitTime: TimeInterval = 0
 
@@ -372,6 +382,8 @@ public final class AppUpdateService: NSObject, ObservableObject {
         switch state {
         case .available, .downloading, .verifying, .readyToInstall, .installing:
             return true
+        case .failed(_, _, let release):
+            return release != nil
         default:
             return false
         }
@@ -384,6 +396,8 @@ public final class AppUpdateService: NSObject, ObservableObject {
              .verifying(let rel, _),
              .readyToInstall(let rel, _, _),
              .installing(let rel):
+            return rel
+        case .failed(_, _, let rel):
             return rel
         default:
             return nil
@@ -425,18 +439,19 @@ public final class AppUpdateService: NSObject, ObservableObject {
         if case .verifying = state { return }
         if case .installing = state { return }
 
+        let previousState = state
         checkTask?.cancel()
-        if userInitiated || state == .idle {
+        if userInitiated {
             state = .checking
         }
 
         checkTask = Task { [weak self] in
             guard let self else { return }
-            await self.runGitHubReleaseCheck(userInitiated: userInitiated)
+            await self.runGitHubReleaseCheck(userInitiated: userInitiated, previousState: previousState)
         }
     }
 
-    private func runGitHubReleaseCheck(userInitiated: Bool) async {
+    private func runGitHubReleaseCheck(userInitiated: Bool, previousState: AppUpdateState) async {
         do {
             let defaults = UserDefaults.standard
             var request = URLRequest(url: Self.latestReleaseAPIURL)
@@ -452,6 +467,7 @@ public final class AppUpdateService: NSObject, ObservableObject {
             }
 
             let (data, response) = try await URLSession.shared.data(for: request)
+            try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else {
                 throw AppUpdateError.invalidResponse("Received invalid response from GitHub.")
             }
@@ -460,7 +476,7 @@ public final class AppUpdateService: NSObject, ObservableObject {
             if http.statusCode == 304, let cachedData = defaults.data(forKey: DefaultsKey.cachedReleaseJSON) {
                 defaults.set(now.timeIntervalSince1970, forKey: DefaultsKey.lastCheckTimestamp)
                 self.lastCheckedAt = now
-                try applyReleasePayloadData(cachedData, checkedAt: now)
+                try applyReleasePayloadData(cachedData, checkedAt: now, previousState: previousState)
                 return
             }
 
@@ -485,21 +501,19 @@ public final class AppUpdateService: NSObject, ObservableObject {
             defaults.set(now.timeIntervalSince1970, forKey: DefaultsKey.lastCheckTimestamp)
             self.lastCheckedAt = now
 
-            try applyReleasePayloadData(data, checkedAt: now)
+            try applyReleasePayloadData(data, checkedAt: now, previousState: previousState)
         } catch is CancellationError {
             return
         } catch {
-            if !userInitiated, case .idle = state {
-                // Silent failure on automatic background startup check
-                return
-            }
             if userInitiated {
-                state = .failed(message: error.localizedDescription)
+                state = .failed(message: error.localizedDescription, stage: .check, release: nil)
+            } else if case .checking = state {
+                state = previousState
             }
         }
     }
 
-    private func applyReleasePayloadData(_ data: Data, checkedAt: Date) throws {
+    private func applyReleasePayloadData(_ data: Data, checkedAt: Date, previousState: AppUpdateState) throws {
         let releasePayload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
         guard let releaseInfo = Self.evaluateReleasePayload(
             releasePayload,
@@ -513,7 +527,7 @@ public final class AppUpdateService: NSObject, ObservableObject {
         }
 
         // Preserve staged state if the exact same newer release was already downloaded & staged.
-        if case .readyToInstall(let stagedRelease, let stagedURL, let verified) = state,
+        if case .readyToInstall(let stagedRelease, let stagedURL, let verified) = previousState,
            stagedRelease.version == releaseInfo.version,
            FileManager.default.fileExists(atPath: stagedURL.path) {
             state = .readyToInstall(releaseInfo, stagedAppURL: stagedURL, checksumVerified: verified)
@@ -527,7 +541,11 @@ public final class AppUpdateService: NSObject, ObservableObject {
 
     public func downloadAndStageUpdate(_ release: UpdateReleaseInfo) {
         guard let asset = release.preferredAsset else {
-            state = .failed(message: AppUpdateError.noCompatibleAsset.localizedDescription)
+            state = .failed(
+                message: AppUpdateError.noCompatibleAsset.localizedDescription,
+                stage: .download,
+                release: release
+            )
             return
         }
 
@@ -535,8 +553,9 @@ public final class AppUpdateService: NSObject, ObservableObject {
         lastProgressEmitTime = 0
         state = .downloading(release, progress: 0, bytesWritten: 0, totalBytes: asset.sizeBytes)
 
-        Task { [weak self] in
+        downloadTask = Task { [weak self] in
             guard let self else { return }
+            var failureStage: AppUpdateFailureStage = .download
             do {
                 let downloadedArchiveURL = try await self.downloadFile(asset.downloadURL) { [weak self] written, expected in
                     Task { @MainActor [weak self] in
@@ -559,20 +578,28 @@ public final class AppUpdateService: NSObject, ObservableObject {
                     try? FileManager.default.removeItem(at: downloadedArchiveURL)
                 }
 
+                try Task.checkCancellation()
+
                 // Step 1: SHA-256 verification against SHA256SUMS.txt when available
+                failureStage = .verification
                 var checksumVerified = false
                 if let checksumURL = release.checksumFileURL {
                     self.state = .verifying(release, stage: "Verifying SHA-256 checksum...")
                     let expectedMap = try await self.fetchSHA256Map(from: checksumURL)
-                    if let expectedHash = expectedMap[asset.name] ?? expectedMap[asset.name.lowercased()] {
-                        let actualHash = try await Task.detached(priority: .userInitiated) {
-                            try Self.computeSHA256(forFileAt: downloadedArchiveURL)
-                        }.value
-                        guard actualHash.lowercased() == expectedHash.lowercased() else {
-                            throw AppUpdateError.checksumMismatch(expected: expectedHash, actual: actualHash)
-                        }
-                        checksumVerified = true
+                    try Task.checkCancellation()
+                    guard let expectedHash = expectedMap[asset.name] ?? expectedMap[asset.name.lowercased()] else {
+                        throw AppUpdateError.invalidResponse(
+                            "SHA256SUMS.txt does not contain an entry for \(asset.name). Update aborted for safety."
+                        )
                     }
+                    let actualHash = try await Task.detached(priority: .userInitiated) {
+                        try Self.computeSHA256(forFileAt: downloadedArchiveURL)
+                    }.value
+                    try Task.checkCancellation()
+                    guard actualHash.lowercased() == expectedHash.lowercased() else {
+                        throw AppUpdateError.checksumMismatch(expected: expectedHash, actual: actualHash)
+                    }
+                    checksumVerified = true
                 }
 
                 // Step 2: Unpack into staging cache directory
@@ -585,13 +612,19 @@ public final class AppUpdateService: NSObject, ObservableObject {
                     )
                 }.value
 
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: stagedAppURL.deletingLastPathComponent())
+                    self.state = .available(release)
+                    return
+                }
+
                 self.state = .readyToInstall(release, stagedAppURL: stagedAppURL, checksumVerified: checksumVerified)
             } catch let urlError as URLError where urlError.code == .cancelled {
                 self.state = .available(release)
             } catch is CancellationError {
                 self.state = .available(release)
             } catch {
-                self.state = .failed(message: error.localizedDescription)
+                self.state = .failed(message: error.localizedDescription, stage: failureStage, release: release)
             }
         }
     }
@@ -607,6 +640,8 @@ public final class AppUpdateService: NSObject, ObservableObject {
     }
 
     private func cancelActiveDownloadTask() {
+        downloadTask?.cancel()
+        downloadTask = nil
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
         activeDownloadSession?.invalidateAndCancel()
@@ -617,10 +652,18 @@ public final class AppUpdateService: NSObject, ObservableObject {
         _ url: URL,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
+        var createdSession: URLSession?
+        var createdTask: URLSessionDownloadTask?
         defer {
-            activeDownloadSession?.finishTasksAndInvalidate()
-            activeDownloadSession = nil
-            activeDownloadTask = nil
+            if let createdSession {
+                createdSession.finishTasksAndInvalidate()
+                if activeDownloadSession === createdSession {
+                    activeDownloadSession = nil
+                }
+            }
+            if let createdTask, activeDownloadTask === createdTask {
+                activeDownloadTask = nil
+            }
         }
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -634,11 +677,13 @@ public final class AppUpdateService: NSObject, ObservableObject {
             config.timeoutIntervalForRequest = 30
             config.timeoutIntervalForResource = 600
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            createdSession = session
             self.activeDownloadSession = session
 
             var request = URLRequest(url: url)
             request.setValue("WalkmanStudio/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
             let task = session.downloadTask(with: request)
+            createdTask = task
             self.activeDownloadTask = task
             task.resume()
         }
@@ -663,7 +708,11 @@ public final class AppUpdateService: NSObject, ObservableObject {
     public func installAndRelaunch() {
         guard case .readyToInstall(let release, let stagedAppURL, let checksumVerified) = state else { return }
         guard FileManager.default.fileExists(atPath: stagedAppURL.path) else {
-            state = .failed(message: "Staged update bundle could not be found. Please download the update again.")
+            state = .failed(
+                message: "Staged update bundle could not be found. Please download the update again.",
+                stage: .install,
+                release: release
+            )
             return
         }
 
@@ -686,13 +735,11 @@ public final class AppUpdateService: NSObject, ObservableObject {
                 )
 
                 if needsElevation {
-                    // Attempt authorization up front while user is still present, then relaunch.
+                    // Use /usr/bin/osascript via Process on a background task (NSAppleScript is not thread-safe).
                     let elevatedCommand = Self.elevatedAppleScriptCommand(scriptURL: scriptURL)
                     let authSucceeded = await Task.detached(priority: .userInitiated) {
-                        var errorDict: NSDictionary?
-                        let appleScript = NSAppleScript(source: elevatedCommand)
-                        let result = appleScript?.executeAndReturnError(&errorDict)
-                        return result != nil && errorDict == nil
+                        let result = try? Self.runSyncProcess("/usr/bin/osascript", arguments: ["-e", elevatedCommand])
+                        return result?.status == 0
                     }.value
 
                     guard authSucceeded else {
@@ -706,7 +753,11 @@ public final class AppUpdateService: NSObject, ObservableObject {
                     Self.terminateApplicationForUpdate()
                 }
             } catch {
-                self.state = .failed(message: "Could not install update: \(error.localizedDescription)")
+                self.state = .failed(
+                    message: "Could not install update: \(error.localizedDescription)",
+                    stage: .install,
+                    release: release
+                )
             }
         }
     }
@@ -970,9 +1021,15 @@ public final class AppUpdateService: NSObject, ObservableObject {
 
     nonisolated private static func ensureDirectoryExistsIfUserWritable(_ dir: URL) async throws {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: dir.path) {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard !fm.fileExists(atPath: dir.path) else { return }
+        // Only attempt to create the directory if its nearest existing ancestor is writable;
+        // otherwise let the elevated installer script create it with administrator privileges.
+        var ancestor = dir.deletingLastPathComponent()
+        while !fm.fileExists(atPath: ancestor.path) && ancestor.path != "/" {
+            ancestor = ancestor.deletingLastPathComponent()
         }
+        guard fm.isWritableFile(atPath: ancestor.path) else { return }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     nonisolated private static func stagingDirectory(for version: SemanticVersion) throws -> URL {
@@ -1068,9 +1125,11 @@ public final class AppUpdateService: NSObject, ObservableObject {
             throw AppUpdateError.invalidBundle("Unexpected bundle identifier in downloaded package.")
         }
 
-        if let stagedVerStr = stagedBundle.infoDictionary?["CFBundleShortVersionString"] as? String,
-           let stagedVer = SemanticVersion(stagedVerStr),
-           stagedVer < expectedVersion {
+        guard let stagedVerStr = stagedBundle.infoDictionary?["CFBundleShortVersionString"] as? String,
+              let stagedVer = SemanticVersion(stagedVerStr) else {
+            throw AppUpdateError.invalidBundle("Downloaded application bundle is missing a valid version number.")
+        }
+        guard stagedVer >= expectedVersion else {
             throw AppUpdateError.invalidBundle("Archive claims \(expectedVersion.description) but contains version \(stagedVer.description).")
         }
 
@@ -1123,8 +1182,22 @@ public final class AppUpdateService: NSObject, ObservableObject {
         BACKUP_APP="${TARGET_APP}.update-backup-${PID}"
         SCRIPT_PATH="${BASH_SOURCE[0]}"
 
-        mkdir -p "$(dirname "$LOG_FILE")"
-        exec >>"$LOG_FILE" 2>&1
+        CONSOLE_UID=""
+        CONSOLE_GID=""
+        if [ "$(id -u)" -eq 0 ]; then
+          CONSOLE_UID="$(stat -f '%u' /dev/console 2>/dev/null || echo 0)"
+          CONSOLE_GID="$(stat -f '%g' /dev/console 2>/dev/null || echo 0)"
+        fi
+
+        mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+        if touch "$LOG_FILE" 2>/dev/null; then
+          if [ -n "$CONSOLE_UID" ] && [ "$CONSOLE_UID" -ne 0 ]; then
+            chown "$CONSOLE_UID:$CONSOLE_GID" "$(dirname "$LOG_FILE")" "$LOG_FILE" 2>/dev/null || true
+          fi
+          exec >>"$LOG_FILE" 2>&1
+        else
+          exec >>"/tmp/walkman_studio_updater_${PID}.log" 2>&1
+        fi
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] Walkman Studio updater started (old PID=$PID)"
 
         # Wait up to 5s for the running Walkman Studio process to terminate cleanly.
@@ -1222,7 +1295,7 @@ public final class AppUpdateService: NSObject, ObservableObject {
     }
 
     private static func elevatedAppleScriptCommand(scriptURL: URL) -> String {
-        let shellCmd = "/usr/bin/nohup /bin/bash \(shellSingleQuote(scriptURL.path)) >/dev/null 2>&1 &"
+        let shellCmd = "/usr/bin/nohup /bin/bash \(shellSingleQuote(scriptURL.path)) </dev/null >/dev/null 2>&1 &"
         let escapedForAppleScript = shellCmd
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -1246,8 +1319,17 @@ public final class AppUpdateService: NSObject, ObservableObject {
         proc.standardError = errPipe
         try proc.run()
 
+        // Drain stderr concurrently to prevent pipe-buffer deadlocks if child emits >64KB to stderr.
+        var errData = Data()
+        let errGroup = DispatchGroup()
+        errGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errGroup.leave()
+        }
+
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        errGroup.wait()
         proc.waitUntilExit()
 
         let stderrText = String(data: errData, encoding: .utf8)?
