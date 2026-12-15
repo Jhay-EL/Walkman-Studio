@@ -13,6 +13,8 @@ public struct TrackPreviewBar: View {
     @State private var isVolumeExpanded: Bool = false
     @State private var isVolumeHovered: Bool = false
     @State private var isVolumeSpeakerHovered: Bool = false
+    @State private var isVolumeDragging: Bool = false
+    @State private var volumeCollapseWorkItem: DispatchWorkItem? = nil
     @State private var isEnlargeHovered: Bool = false
 
     public var body: some View {
@@ -80,10 +82,16 @@ public struct TrackPreviewBar: View {
         .shadow(color: Color.black.opacity(0.20), radius: 4, x: 0, y: 1.5)
         .onExitCommand {
             if isVolumeExpanded {
+                volumeCollapseWorkItem?.cancel()
+                volumeCollapseWorkItem = nil
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                     isVolumeExpanded = false
                 }
             }
+        }
+        .onDisappear {
+            volumeCollapseWorkItem?.cancel()
+            volumeCollapseWorkItem = nil
         }
     }
 
@@ -355,19 +363,67 @@ public struct TrackPreviewBar: View {
     private var speakerIconName: String {
         if player.volume <= 0.001 {
             return "speaker.slash.fill"
-        } else if player.volume < 0.5 {
+        } else if player.volume < 0.33 {
             return "speaker.wave.1.fill"
-        } else {
+        } else if player.volume < 0.67 {
             return "speaker.wave.2.fill"
+        } else {
+            return "speaker.wave.3.fill"
         }
     }
 
     private func toggleMute() {
-        if player.volume > 0.001 {
-            lastNonZeroVolume = player.volume
-            player.volume = 0.0
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+            if player.volume > 0.001 {
+                lastNonZeroVolume = player.volume
+                player.volume = 0.0
+            } else {
+                player.volume = lastNonZeroVolume > 0.05 ? lastNonZeroVolume : 0.8
+            }
+        }
+    }
+
+    private func expandVolumePod() {
+        volumeCollapseWorkItem?.cancel()
+        volumeCollapseWorkItem = nil
+        if !isVolumeExpanded {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                isVolumeExpanded = true
+            }
+        }
+    }
+
+    private func scheduleVolumeCollapse(delay: Double = 0.35) {
+        volumeCollapseWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            guard !isVolumeHovered && !isVolumeDragging else { return }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                isVolumeExpanded = false
+            }
+        }
+        volumeCollapseWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    @ViewBuilder
+    private var volumeSpeakerIcon: some View {
+        let icon = Image(systemName: speakerIconName)
+            .font(.system(size: 13, weight: isVolumeExpanded ? .semibold : .medium))
+            .foregroundStyle(
+                player.volume <= 0.001
+                    ? Color.white.opacity(0.45)
+                    : (isVolumeSpeakerHovered || isVolumeHovered || isVolumeDragging ? .white : WalkmanTheme.silverLight)
+            )
+            .scaleEffect(isVolumeDragging ? 1.12 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.65), value: isVolumeDragging)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: speakerIconName)
+            .frame(width: 26, height: 26)
+            .contentShape(Rectangle())
+
+        if #available(macOS 14.0, *) {
+            icon.contentTransition(.symbolEffect(.replace))
         } else {
-            player.volume = lastNonZeroVolume > 0.05 ? lastNonZeroVolume : 0.8
+            icon
         }
     }
 
@@ -375,7 +431,7 @@ public struct TrackPreviewBar: View {
     private var volumeControlPod: some View {
         HStack(spacing: isVolumeExpanded ? 8 : 0) {
             if isVolumeExpanded {
-                VolumeCapsuleSlider(volume: $player.volume)
+                VolumeCapsuleSlider(volume: $player.volume, isDragging: $isVolumeDragging)
                     .transition(
                         .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.85, anchor: .trailing)),
@@ -386,38 +442,16 @@ public struct TrackPreviewBar: View {
 
             // Speaker Icon Button
             Button(action: {
-                if NSEvent.modifierFlags.contains(.option) {
+                if isVolumeExpanded || NSEvent.modifierFlags.contains(.option) {
                     toggleMute()
-                } else if !isVolumeExpanded {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                        isVolumeExpanded = true
-                    }
                 } else {
-                    if player.volume <= 0.001 {
-                        toggleMute()
-                    } else {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                            isVolumeExpanded = false
-                        }
-                    }
+                    expandVolumePod()
                 }
             }) {
-                Image(systemName: speakerIconName)
-                    .font(.system(size: 13, weight: isVolumeExpanded ? .semibold : .medium))
-                    .foregroundStyle(
-                        player.volume <= 0.001
-                            ? Color.white.opacity(0.45)
-                            : (isVolumeSpeakerHovered || isVolumeHovered ? .white : WalkmanTheme.silverLight)
-                    )
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
+                volumeSpeakerIcon
             }
             .buttonStyle(TactilePlayerButtonStyle())
-            .help(
-                isVolumeExpanded
-                    ? (player.volume <= 0.001 ? "Unmute" : "Close Volume Slider (⌥+Click to Mute)")
-                    : "Adjust Volume (Click to expand, ⌥+Click to Mute)"
-            )
+            .help(player.volume <= 0.001 ? "Unmute" : "Mute")
             .onHover { h in
                 isVolumeSpeakerHovered = h
                 if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
@@ -437,11 +471,11 @@ public struct TrackPreviewBar: View {
             ZStack {
                 if isVolumeExpanded {
                     Capsule()
-                        .fill(Color.white.opacity(0.12))
+                        .fill(Color.white.opacity(isVolumeDragging ? 0.16 : 0.12))
 
                     LinearGradient(
                         stops: [
-                            .init(color: .white.opacity(0.20), location: 0.0),
+                            .init(color: .white.opacity(isVolumeDragging ? 0.26 : 0.20), location: 0.0),
                             .init(color: .white.opacity(0.04), location: 1.0)
                         ],
                         startPoint: .top,
@@ -468,17 +502,29 @@ public struct TrackPreviewBar: View {
                 }
             }
         )
+        .clipShape(Capsule())
         .overlay(
             Capsule()
                 .strokeBorder(
-                    Color.white.opacity(isVolumeExpanded ? 0.24 : (isVolumeHovered ? 0.20 : 0.10)),
+                    Color.white.opacity(isVolumeDragging ? 0.34 : (isVolumeExpanded ? 0.24 : (isVolumeHovered ? 0.20 : 0.10))),
                     lineWidth: 0.85
                 )
         )
-        .clipShape(Capsule())
+        .scaleEffect(isVolumeDragging ? 1.03 : 1.0)
+        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isVolumeDragging)
         .onHover { h in
             withAnimation(.easeInOut(duration: 0.16)) {
                 isVolumeHovered = h
+            }
+            if h {
+                expandVolumePod()
+            } else if !isVolumeDragging {
+                scheduleVolumeCollapse()
+            }
+        }
+        .onChange(of: isVolumeDragging) {
+            if !isVolumeDragging && !isVolumeHovered {
+                scheduleVolumeCollapse()
             }
         }
     }
@@ -496,8 +542,18 @@ struct TactilePlayerButtonStyle: ButtonStyle {
 
 private struct VolumeCapsuleSlider: View {
     @Binding var volume: Float
+    @Binding var isDragging: Bool
+
+    @State private var isHovering: Bool = false
+    @State private var overscrollOffset: CGFloat = 0
+
     let totalWidth: CGFloat = 82
-    let trackHeight: CGFloat = 6
+
+    private var activeTrackHeight: CGFloat {
+        if isDragging { return 8.5 }
+        if isHovering { return 7.0 }
+        return 5.5
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -508,31 +564,59 @@ private struct VolumeCapsuleSlider: View {
             ZStack(alignment: .leading) {
                 // Background Track (unfilled)
                 Capsule()
-                    .fill(Color.white.opacity(0.26))
-                    .frame(height: trackHeight)
+                    .fill(Color.white.opacity(isDragging ? 0.32 : 0.24))
+                    .frame(height: activeTrackHeight)
 
                 // Filled Active Level Track
                 Rectangle()
-                    .fill(Color.white)
-                    .frame(width: fillWidth, height: trackHeight)
+                    .fill(Color.white.opacity(isDragging ? 1.0 : 0.92))
+                    .frame(width: fillWidth, height: activeTrackHeight)
+                    .shadow(color: Color.white.opacity(isDragging ? 0.45 : 0.0), radius: 4, x: 0, y: 0)
             }
-            .frame(height: trackHeight)
+            .frame(height: activeTrackHeight)
             .clipShape(Capsule())
+            .offset(x: overscrollOffset)
+            .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.84), value: clampedVol)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDragging)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isHovering)
+            .animation(.spring(response: 0.28, dampingFraction: 0.65), value: overscrollOffset)
             .frame(maxHeight: .infinity, alignment: .center)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        let newPct = Float(max(0.0, min(1.0, value.location.x / w)))
-                        volume = newPct
+                        guard w > 0 else { return }
+                        if !isDragging {
+                            isDragging = true
+                        }
+                        let rawRatio = value.location.x / w
+                        let clamped = max(0.0, min(1.0, rawRatio))
+                        volume = Float(clamped)
+
+                        // Subtle elastic rubber-banding when dragging past 0% or 100%
+                        if rawRatio < 0 {
+                            overscrollOffset = max(-3.0, rawRatio * 10.0)
+                        } else if rawRatio > 1 {
+                            overscrollOffset = min(3.0, (rawRatio - 1.0) * 10.0)
+                        } else {
+                            overscrollOffset = 0
+                        }
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                        overscrollOffset = 0
                     }
             )
         }
         .frame(width: totalWidth, height: 22)
         .onHover { h in
+            isHovering = h
             if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
         }
         .onDisappear {
+            isHovering = false
+            isDragging = false
+            overscrollOffset = 0
             NSCursor.arrow.set()
         }
     }
