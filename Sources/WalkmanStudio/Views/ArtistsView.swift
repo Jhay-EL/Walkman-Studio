@@ -63,6 +63,18 @@ public struct ArtistsView: View, Equatable {
     @State private var showBatchLyricsSheet: Bool = false
     @State private var isPreparingLyricsSheet: Bool = false
 
+    // Artist vs Album Artist Grouping & Override State
+    @AppStorage("walkman_artist_grouping_mode") private var groupingModeRaw: String = ArtistGroupingMode.artist.rawValue
+    @State private var showOverrideArtistAlert: Bool = false
+    @State private var pendingOverrideTracks: [Track] = []
+    @State private var pendingOverrideAlbumArtistName: String = ""
+    @State private var isOverridingArtistTags: Bool = false
+    @State private var overrideStatusBanner: String? = nil
+
+    private var groupingMode: ArtistGroupingMode {
+        ArtistGroupingMode(rawValue: groupingModeRaw) ?? .artist
+    }
+
     // Resizable Left Panel State
     @AppStorage("walkman_artists_panel_width") private var storedPanelWidth: Double = 205.0
     @State private var panelWidth: CGFloat = 205.0
@@ -130,15 +142,24 @@ public struct ArtistsView: View, Equatable {
     }
     
     private var baseArtists: [ArtistItem] {
-        if let pre = precomputedArtists { return pre }
+        if groupingMode == .artist, let pre = precomputedArtists, !pre.isEmpty {
+            return pre
+        }
         if !cachedArtists.isEmpty { return cachedArtists }
         return []
     }
     
-    nonisolated public static func buildArtists(from tracks: [Track]) -> [ArtistItem] {
+    nonisolated public static func buildArtists(from tracks: [Track], groupingMode: ArtistGroupingMode = .artist) -> [ArtistItem] {
         var grouped: [String: [Track]] = [:]
         for track in tracks {
-            let primary = track.primaryArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName: String
+            switch groupingMode {
+            case .artist:
+                rawName = track.primaryArtist
+            case .albumArtist:
+                rawName = track.effectiveAlbumArtist
+            }
+            let primary = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = primary.isEmpty ? "Unknown Artist" : primary
             grouped[key, default: []].append(track)
         }
@@ -187,7 +208,7 @@ public struct ArtistsView: View, Equatable {
     // MARK: - High-Performance Filter Pipeline (< 1ms execution, Isolated from Hover State)
     
     private func recomputeDisplayedArtists() {
-        if !showToolbar, let pre = precomputedArtists {
+        if !showToolbar, groupingMode == .artist, let pre = precomputedArtists {
             displayedArtists = pre
             if let sel = selectedArtistName {
                 if !displayedArtists.contains(where: { $0.name == sel }) {
@@ -324,6 +345,16 @@ public struct ArtistsView: View, Equatable {
                 // Left Column: Artist Master List
                 let currentActiveName = activeArtist?.name
                 VStack(spacing: 0) {
+                    // Artists vs Album Artists Mode Switcher
+                    artistGroupingToggleView
+                        .padding(.horizontal, 8)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.06))
+                        .frame(height: 0.75)
+
                     if displayedArtists.isEmpty {
                         leftEmptyStateView
                     } else {
@@ -396,6 +427,41 @@ public struct ArtistsView: View, Equatable {
                                     .font(WalkmanFont.calloutMedium)
                                     .foregroundStyle(WalkmanTheme.silverMuted)
                                 Spacer()
+
+                                if let status = overrideStatusBanner {
+                                    Text(status)
+                                        .font(WalkmanFont.caption)
+                                        .foregroundStyle(WalkmanTheme.hiResGold)
+                                        .lineLimit(1)
+                                }
+
+                                let mismatched = tracksNeedingArtistOverride(for: artist)
+                                if !mismatched.isEmpty {
+                                    Button(action: {
+                                        pendingOverrideTracks = mismatched
+                                        pendingOverrideAlbumArtistName = artist.name
+                                        showOverrideArtistAlert = true
+                                    }) {
+                                        HStack(spacing: 5) {
+                                            if isOverridingArtistTags {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "tag.fill")
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                            }
+                                            Text("Sync Artist ← Album Artist (\(mismatched.count))")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .foregroundStyle(WalkmanTheme.hiResGoldLight)
+                                    }
+                                    .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 12))
+                                    .disabled(isOverridingArtistTags)
+                                    .help("Write '\(artist.name)' into the Track Artist tag of \(mismatched.count) track(s) so Sony Walkman hardware groups them together")
+                                }
                             }
                             .padding(.top, 4)
                             .padding(.horizontal, 4)
@@ -459,17 +525,13 @@ public struct ArtistsView: View, Equatable {
             }
         }
         .onAppear {
-            if cachedArtists.isEmpty && precomputedArtists == nil && !tracks.isEmpty {
-                cachedArtists = Self.buildArtists(from: tracks)
-                recomputeDisplayedArtists()
-            } else if precomputedArtists != nil {
-                recomputeDisplayedArtists()
-            } else {
-                recomputeActiveArtistConsole()
-            }
+            rebuildArtistsForCurrentMode()
+        }
+        .onChange(of: groupingModeRaw) { _, _ in
+            rebuildArtistsForCurrentMode()
         }
         .onChange(of: precomputedArtists) { _, newPrecomputed in
-            if let newPrecomputed = newPrecomputed {
+            if groupingMode == .artist, let newPrecomputed = newPrecomputed {
                 cachedArtists = newPrecomputed
                 recomputeDisplayedArtists()
                 if let sel = selectedArtistName, !newPrecomputed.contains(where: { $0.name == sel }) {
@@ -478,27 +540,36 @@ public struct ArtistsView: View, Equatable {
                     selectedArtistName = newPrecomputed.first?.name
                 }
             } else {
-                recomputeDisplayedArtists()
+                rebuildArtistsForCurrentMode()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .trackMetadataDidUpdate)) { _ in
-            if precomputedArtists == nil && !tracks.isEmpty {
-                cachedArtists = Self.buildArtists(from: tracks)
-            }
-            recomputeDisplayedArtists()
+            rebuildArtistsForCurrentMode()
         }
         .onChange(of: tracks) { _, newTracks in
-            if precomputedArtists != nil {
+            if groupingMode == .artist, precomputedArtists != nil {
                 recomputeDisplayedArtists()
                 return
             }
+            let mode = groupingMode
             Task.detached(priority: .userInitiated) {
-                let built = Self.buildArtists(from: newTracks)
+                let built = Self.buildArtists(from: newTracks, groupingMode: mode)
                 await MainActor.run {
                     self.cachedArtists = built
                     self.recomputeDisplayedArtists()
                 }
             }
+        }
+        .alert("Override Track Artist with Album Artist?", isPresented: $showOverrideArtistAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Override \(pendingOverrideTracks.count) Track\(pendingOverrideTracks.count == 1 ? "" : "s")") {
+                performOverrideArtistWithAlbumArtist(
+                    tracks: pendingOverrideTracks,
+                    targetAlbumArtist: pendingOverrideAlbumArtistName
+                )
+            }
+        } message: {
+            Text("This will write \"\(pendingOverrideAlbumArtistName)\" into the Track Artist tag (while keeping Album Artist intact) for \(pendingOverrideTracks.count) track(s) so your Sony Walkman groups them under one artist.")
         }
         .onChange(of: searchQuery) { _, _ in
             recomputeDisplayedArtists()
@@ -530,6 +601,145 @@ public struct ArtistsView: View, Equatable {
             if hasPushedResizeCursor {
                 NSCursor.pop()
                 hasPushedResizeCursor = false
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // ARTISTS VS ALBUM ARTISTS GROUPING & WALKMAN TAG OVERRIDE
+    // -------------------------------------------------------------------------
+
+    private var artistGroupingToggleView: some View {
+        HStack(spacing: 3) {
+            ForEach(ArtistGroupingMode.allCases) { mode in
+                let isSelected = (groupingMode == mode)
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        groupingModeRaw = mode.rawValue
+                    }
+                }) {
+                    Text(mode.rawValue)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : WalkmanTheme.silverMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 6)
+                        .background(
+                            Group {
+                                if isSelected {
+                                    LiquidGlassActivePill(isHiRes: false, isHovered: false)
+                                } else {
+                                    Color.clear
+                                }
+                            }
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.05))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+        )
+        .help("Switch between Track Artist and Album Artist grouping (ideal for OSTs, BGMs, and collaborations)")
+    }
+
+    private func rebuildArtistsForCurrentMode() {
+        let mode = groupingMode
+        if mode == .artist, let pre = precomputedArtists, !pre.isEmpty {
+            cachedArtists = pre
+            recomputeDisplayedArtists()
+            return
+        }
+        guard !tracks.isEmpty else {
+            cachedArtists = []
+            recomputeDisplayedArtists()
+            return
+        }
+        let currentTracks = tracks
+        Task.detached(priority: .userInitiated) {
+            let built = Self.buildArtists(from: currentTracks, groupingMode: mode)
+            await MainActor.run {
+                self.cachedArtists = built
+                self.recomputeDisplayedArtists()
+            }
+        }
+    }
+
+    private func tracksNeedingArtistOverride(for artist: ArtistItem) -> [Track] {
+        guard groupingMode == .albumArtist else { return [] }
+        let target = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, target != "Unknown Artist" else { return [] }
+        return artist.tracks.filter { tr in
+            let currentArtist = tr.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            return currentArtist.localizedCaseInsensitiveCompare(target) != .orderedSame
+        }
+    }
+
+    private func performOverrideArtistWithAlbumArtist(tracks targets: [Track], targetAlbumArtist: String) {
+        guard !targets.isEmpty, !isOverridingArtistTags else { return }
+        isOverridingArtistTags = true
+        overrideStatusBanner = "Updating \(targets.count) track(s)..."
+
+        Task.detached(priority: .userInitiated) {
+            var updatedCount = 0
+            var updatedTracks: [Track] = []
+
+            for tr in targets {
+                let url = URL(fileURLWithPath: tr.fullPath)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                do {
+                    try AudioTagger.shared.writeMetadata(
+                        fileURL: url,
+                        title: nil,
+                        artist: targetAlbumArtist,
+                        album: nil,
+                        trackNumber: nil,
+                        year: nil,
+                        genre: nil,
+                        coverArtData: nil,
+                        albumArtist: targetAlbumArtist
+                    )
+                    AudioTagger.shared.invalidateCaches(fileURL: url)
+                    LibraryScanner.shared.updateTrackInCache(
+                        fullPath: tr.fullPath,
+                        artist: targetAlbumArtist,
+                        albumArtist: targetAlbumArtist
+                    )
+
+                    var updated = tr
+                    updated.artist = targetAlbumArtist
+                    updated.albumArtist = targetAlbumArtist
+                    updatedTracks.append(updated)
+                    updatedCount += 1
+                } catch {
+                    print("[ArtistsView] Failed to override Artist for \(tr.filename): \(error.localizedDescription)")
+                }
+            }
+
+            let finalCount = updatedCount
+            let finalUpdated = updatedTracks
+
+            await MainActor.run {
+                for updated in finalUpdated {
+                    LocalMusicLibraryService.shared.updateTrack(track: updated)
+                    NotificationCenter.default.post(
+                        name: .trackMetadataDidUpdate,
+                        object: nil,
+                        userInfo: ["trackId": updated.id, "track": updated]
+                    )
+                }
+                self.isOverridingArtistTags = false
+                self.overrideStatusBanner = finalCount > 0 ? "Updated \(finalCount) track\(finalCount == 1 ? "" : "s")!" : "No tracks updated"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    self.overrideStatusBanner = nil
+                }
             }
         }
     }
@@ -1167,7 +1377,7 @@ public struct ArtistsView: View, Equatable {
             // Prominent Metadata Details & Action Controls
             VStack(alignment: .leading, spacing: 6) {
                 // 1. Kicker
-                Text("ARTIST")
+                Text(groupingMode == .albumArtist ? "ALBUM ARTIST" : "ARTIST")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(WalkmanTheme.silverMuted)
                     .tracking(1.4)
@@ -1402,6 +1612,18 @@ public struct ArtistsView: View, Equatable {
                 showBatchLyricsSheet = true
             } label: {
                 Label("Fetch .LRC Lyrics for Artist...", systemImage: "quote.bubble")
+            }
+
+            let overrideTargets = tracksNeedingArtistOverride(for: artist)
+            if !overrideTargets.isEmpty {
+                Divider()
+                Button {
+                    pendingOverrideTracks = overrideTargets
+                    pendingOverrideAlbumArtistName = artist.name
+                    showOverrideArtistAlert = true
+                } label: {
+                    Label("Override Track Artist with \"\(artist.name)\" (\(overrideTargets.count))", systemImage: "tag.fill")
+                }
             }
             
             if let rep = artist.representativeTrack, rep.hasArtwork {

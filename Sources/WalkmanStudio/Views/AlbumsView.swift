@@ -155,9 +155,14 @@ public struct AlbumsView: View {
                 return $0.title.localizedStandardCompare($1.title) == .orderedAscending
             }
             
-            // Determine primary album artist
+            // Determine primary album artist (prefer explicit Album Artist tag if present)
+            var explicitAlbumArtistCounts: [String: Int] = [:]
             var artistCounts: [String: Int] = [:]
             for track in sortedTracks {
+                let explicitAA = track.albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !explicitAA.isEmpty && explicitAA != "Unknown Artist" {
+                    explicitAlbumArtistCounts[explicitAA, default: 0] += 1
+                }
                 let art = track.primaryArtist.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !art.isEmpty && art != "Unknown Artist" {
                     artistCounts[art, default: 0] += 1
@@ -165,7 +170,9 @@ public struct AlbumsView: View {
             }
             
             let albumArtist: String
-            if artistCounts.isEmpty {
+            if let topExplicit = explicitAlbumArtistCounts.max(by: { $0.value < $1.value }) {
+                albumArtist = topExplicit.key
+            } else if artistCounts.isEmpty {
                 albumArtist = "Unknown Artist"
             } else if artistCounts.count == 1 {
                 albumArtist = artistCounts.keys.first!
