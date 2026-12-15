@@ -281,8 +281,7 @@ public final class SenseMeArtworkResolver: @unchecked Sendable {
             candidateDirs.append(resURL)
         }
 
-        // Project / Development Directory
-        candidateDirs.append(URL(fileURLWithPath: "/Users/workstation/Documents/Projects/walkman-studio/assets/SensMe Channel cover"))
+        // Project / Development Directory (relative fallback)
         candidateDirs.append(URL(fileURLWithPath: "assets/SensMe Channel cover"))
 
         // User Custom Directories
@@ -366,6 +365,9 @@ public struct SenseMeChannelsView: View {
     var onNavigateToLocalLibrary: (() -> Void)? = nil
 
     @State private var activeIndex: Int = 0
+    @State private var activePlayingChannelId: String? = nil
+    @State private var suppressNextChannelAutoPlay: Bool = false
+    @State private var hasCheckedAutoAnalysis: Bool = false
     @State private var dragOffset: CGFloat = 0.0
     @State private var lastStepTimestamp: TimeInterval = 0
     @State private var isStepping: Bool = false
@@ -448,27 +450,46 @@ public struct SenseMeChannelsView: View {
             return true
         }
         .onChange(of: activeIndex) { newIndex in
+            if suppressNextChannelAutoPlay {
+                suppressNextChannelAutoPlay = false
+                return
+            }
             handleChannelSwitched(to: newIndex)
+        }
+        .onChange(of: player.currentTrack?.id) { newId in
+            if newId == nil {
+                activePlayingChannelId = nil
+            }
+        }
+        .onChange(of: localLibrary.tracks.count) { _ in
+            rebuildAllPlaylists()
         }
         .onAppear {
             configurePlayerForSenseMe()
-            // Default select the channel matching the current time of day
+            // Default select the channel matching the current time of day without hijacking playback
             let hour = Calendar.current.component(.hour, from: Date())
-            if let idx = displayedChannels.firstIndex(where: { $0.isCurrentlyActive(at: hour) }) {
+            if let idx = displayedChannels.firstIndex(where: { $0.isCurrentlyActive(at: hour) }),
+               idx != activeIndex {
+                self.suppressNextChannelAutoPlay = true
                 self.activeIndex = idx
             }
-            _ = generateRandomizedPlaylist(for: selectedChannel)
+            rebuildAllPlaylists()
 
-            // Auto on-board check: if any unanalyzed tracks or legacy multi-channel tracks exist, re-analyze on-board in background
-            let needsReanalysis = localLibrary.tracks.contains { tr in
-                !tr.isSenseMeAnalyzed || (tr.senseMeChannels.contains("Morning") && tr.senseMeChannels.contains("Midnight") && tr.senseMeChannels.contains("Daytime"))
-            }
-            if needsReanalysis {
-                Task {
-                    await localLibrary.analyzeLocalTracksWithSenseMe(forceReanalyzeAll: true) { _, _, _ in }
-                    await MainActor.run {
-                        randomizedPlaylists.removeAll()
-                        _ = generateRandomizedPlaylist(for: selectedChannel)
+            // One-time background check for legacy over-assigned tracks (never loops on every appear)
+            if !hasCheckedAutoAnalysis {
+                hasCheckedAutoAnalysis = true
+                let hasLegacyCorrupted = localLibrary.tracks.contains { tr in
+                    tr.isSenseMeAnalyzed &&
+                    tr.senseMeChannels.contains("Morning") &&
+                    tr.senseMeChannels.contains("Midnight") &&
+                    tr.senseMeChannels.contains("Daytime")
+                }
+                if hasLegacyCorrupted {
+                    Task {
+                        await localLibrary.analyzeLocalTracksWithSenseMe(forceReanalyzeAll: true) { _, _, _ in }
+                        await MainActor.run {
+                            rebuildAllPlaylists()
+                        }
                     }
                 }
             }
@@ -568,6 +589,7 @@ public struct SenseMeChannelsView: View {
                                 channel: ch,
                                 tracks: chTracks,
                                 relativeIndex: relativeIndex,
+                                isPlayingThisChannel: activePlayingChannelId == ch.id && player.isPlaying,
                                 onSelect: {
                                     guard !isStepping else { return }
                                     let now = ProcessInfo.processInfo.systemUptime
@@ -826,7 +848,10 @@ public struct SenseMeChannelsView: View {
                     onInspectTrack: onInspectTrack,
                     onEditTrack: onEditTrack,
                     onTrimCutTrack: onTrimCutTrack,
-                    onGoToTransfer: onGoToTransfer
+                    onGoToTransfer: onGoToTransfer,
+                    onPlaybackStarted: {
+                        activePlayingChannelId = selectedChannel.id
+                    }
                 )
             }
         }
@@ -1092,6 +1117,7 @@ public struct SenseMeChannelsView: View {
         let firstTrack = currentTracks[0]
         let start = highlightStartTime(for: firstTrack)
         onInspectTrack?(firstTrack)
+        activePlayingChannelId = channel.id
         player.isShuffle = true
         configurePlayerForSenseMe()
         player.play(
@@ -1102,21 +1128,34 @@ public struct SenseMeChannelsView: View {
         )
     }
 
+    /// Pure read-only accessor safe to call from SwiftUI `body` without mutating `@State`.
     private func tracks(for channel: SenseMeChannel) -> [Track] {
-        if let cached = randomizedPlaylists[channel.id], !cached.isEmpty {
+        if let cached = randomizedPlaylists[channel.id] {
             return cached
         }
-        return generateRandomizedPlaylist(for: channel)
+        return candidateTracks(for: channel)
+    }
+
+    private func rebuildAllPlaylists() {
+        var rebuilt: [String: [Track]] = [:]
+        for ch in displayedChannels {
+            rebuilt[ch.id] = buildRandomizedPlaylist(for: ch)
+        }
+        randomizedPlaylists = rebuilt
     }
 
     private func generateRandomizedPlaylist(for channel: SenseMeChannel) -> [Track] {
+        let shuffled = buildRandomizedPlaylist(for: channel)
+        randomizedPlaylists[channel.id] = shuffled
+        return shuffled
+    }
+
+    private func buildRandomizedPlaylist(for channel: SenseMeChannel) -> [Track] {
         let candidates = candidateTracks(for: channel)
         guard !candidates.isEmpty else {
-            randomizedPlaylists[channel.id] = []
             return []
         }
 
-        let hour = Calendar.current.component(.hour, from: Date())
         let scored = candidates.map { tr -> (track: Track, score: Double) in
             var score = 50.0
             if let aro = tr.senseMeArousal, let val = tr.senseMeValence, let bpm = tr.senseMeBpm {
@@ -1124,13 +1163,13 @@ public struct SenseMeChannelsView: View {
                 case "energetic":
                     score += aro * 30.0 + ((bpm - 110.0) / 40.0) * 15.0
                 case "relax":
-                    score -= aro * 30.0 + ((110.0 - bpm) / 40.0) * 15.0 + val * 10.0
+                    score += (-aro * 30.0) + ((110.0 - bpm) / 40.0) * 15.0 + val * 10.0
                 case "upbeat":
                     score += val * 35.0 + aro * 15.0
                 case "mellow":
                     score += (1.0 - abs(aro + 0.25)) * 30.0 + (1.0 - abs(val)) * 15.0
                 case "emotional":
-                    score -= val * 35.0 + (aro > 0 ? 10.0 : -10.0)
+                    score += (-val * 35.0) + (aro <= 0.15 ? 10.0 : -10.0)
                 case "lounge":
                     score += (1.0 - abs(bpm - 100.0) / 35.0) * 25.0 + (0.5 - abs(aro)) * 20.0
                 case "dance":
@@ -1138,32 +1177,25 @@ public struct SenseMeChannelsView: View {
                 case "extreme":
                     score += aro * 45.0 + ((bpm - 120.0) / 30.0) * 15.0
                 case "morning":
-                    let hourFit = (hour >= 5 && hour < 10) ? 30.0 : 0.0
-                    score += val * 30.0 + ((120.0 - abs(bpm - 105.0)) / 40.0) * 10.0 + hourFit
+                    score += val * 30.0 + ((120.0 - abs(bpm - 105.0)) / 40.0) * 10.0
                 case "daytime":
-                    let hourFit = (hour >= 10 && hour < 17) ? 30.0 : 0.0
-                    score += aro * 25.0 + ((bpm - 100.0) / 30.0) * 15.0 + hourFit
+                    score += aro * 25.0 + ((bpm - 100.0) / 30.0) * 15.0
                 case "evening":
-                    let hourFit = (hour >= 17 && hour < 21) ? 30.0 : 0.0
-                    score += (1.0 - abs(aro)) * 25.0 + val * 15.0 + hourFit
+                    score += (1.0 - abs(aro)) * 25.0 + val * 15.0
                 case "night":
-                    let hourFit = (hour >= 21 || hour < 0) ? 30.0 : 0.0
-                    score -= aro * 30.0 + (1.0 - val) * 15.0 + hourFit
+                    score += (-aro * 30.0) + (1.0 - val) * 15.0
                 case "midnight":
-                    let hourFit = (hour >= 0 && hour < 5) ? 35.0 : 0.0
-                    score -= aro * 40.0 + ((95.0 - bpm) / 30.0) * 15.0 + hourFit
+                    score += (-aro * 40.0) + ((95.0 - bpm) / 30.0) * 15.0
                 default:
                     break
                 }
             }
             // Controlled entropy jitter to create fresh variations each selection
-            let jitter = Double.random(in: -28.0...28.0)
+            let jitter = Double.random(in: -22.0...22.0)
             return (tr, score + jitter)
         }
 
-        let shuffled = scored.sorted { $0.score > $1.score }.map { $0.track }
-        randomizedPlaylists[channel.id] = shuffled
-        return shuffled
+        return scored.sorted { $0.score > $1.score }.map { $0.track }
     }
 
     private func candidateTracks(for channel: SenseMeChannel) -> [Track] {
@@ -1173,38 +1205,40 @@ public struct SenseMeChannelsView: View {
         }
 
         return analyzed.filter { tr in
-            if tr.senseMeChannels.contains(channel.name) {
-                return true
+            // Single source of truth: trust SenseMeEngine's assigned channels when present
+            if !tr.senseMeChannels.isEmpty {
+                return tr.senseMeChannels.contains(channel.name)
             }
 
+            // Legacy fallback only for DB rows that lack persisted senseMeChannels
             if let bpm = tr.senseMeBpm, let val = tr.senseMeValence, let aro = tr.senseMeArousal {
                 switch channel.id {
                 case "energetic":
-                    return aro >= 0.30 && val >= 0.10 && bpm >= 112
+                    return aro >= 0.35 && val >= 0.10 && bpm >= 115
                 case "relax":
-                    return aro <= -0.10 && val >= -0.30 && bpm <= 108
+                    return aro <= -0.20 && val >= -0.25 && bpm <= 102
                 case "upbeat":
-                    return val >= 0.15 && aro >= -0.15 && aro <= 0.70
+                    return val >= 0.25 && aro >= -0.05 && aro <= 0.65
                 case "mellow":
-                    return aro >= -0.75 && aro <= 0.05 && val >= -0.35 && val <= 0.45
+                    return aro >= -0.65 && aro <= 0.0 && val >= -0.30 && val <= 0.35 && bpm <= 110
                 case "emotional":
-                    return val <= -0.05 && aro >= -0.55 && aro <= 0.40
+                    return val <= -0.15 && aro >= -0.55 && aro <= 0.35
                 case "extreme":
-                    return aro >= 0.60 || bpm >= 145
+                    return aro >= 0.65 || bpm >= 148
                 case "dance":
-                    return bpm >= 105 && bpm <= 140 && aro >= 0.20
+                    return bpm >= 108 && bpm <= 138 && aro >= 0.22
                 case "lounge":
-                    return bpm >= 75 && bpm <= 120 && aro >= -0.40 && aro <= 0.25
+                    return bpm >= 82 && bpm <= 116 && aro >= -0.35 && aro <= 0.20
                 case "morning":
-                    return (val >= 0.10 || (aro >= -0.20 && aro <= 0.35)) && bpm >= 85 && bpm <= 130
+                    return val >= 0.20 && aro >= -0.20 && aro <= 0.35 && bpm >= 85 && bpm <= 128
                 case "daytime":
-                    return (aro >= 0.05 || bpm >= 100) && aro >= -0.15
+                    return aro >= 0.10 && bpm >= 100
                 case "evening":
-                    return bpm <= 118 && aro >= -0.45 && aro <= 0.20
+                    return bpm >= 75 && bpm <= 116 && aro >= -0.45 && aro <= 0.15
                 case "night":
-                    return aro <= 0.15 && val <= 0.30 && bpm <= 115
+                    return aro <= 0.10 && val <= 0.20 && bpm <= 112
                 case "midnight":
-                    return aro <= -0.10 || bpm <= 88
+                    return aro <= -0.10 && bpm <= 92
                 default:
                     return false
                 }
@@ -1216,25 +1250,32 @@ public struct SenseMeChannelsView: View {
     private func quickPlay(channel: SenseMeChannel) {
         let channelTracks = tracks(for: channel)
         if channelTracks.isEmpty {
+            activePlayingChannelId = nil
             player.stopAndClear()
             return
         }
 
-        // If this channel is already playing, toggle pause / resume
-        if let current = player.currentTrack, channelTracks.contains(where: { $0.id == current.id }) {
+        // Only toggle pause/resume if THIS exact channel is the active playing channel
+        if activePlayingChannelId == channel.id, player.currentTrack != nil {
             player.togglePlayPause()
             return
         }
 
-        let first = channelTracks[0]
+        let freshTracks = generateRandomizedPlaylist(for: channel)
+        guard let first = freshTracks.first else {
+            activePlayingChannelId = nil
+            player.stopAndClear()
+            return
+        }
         let start = highlightStartTime(for: first)
         onInspectTrack?(first)
+        activePlayingChannelId = channel.id
         player.isShuffle = true
         configurePlayerForSenseMe()
         player.play(
             track: first,
             coverArt: nil,
-            in: channelTracks,
+            in: freshTracks,
             startTime: start > 0 ? start : nil
         )
     }
@@ -1256,8 +1297,7 @@ public struct SenseMeChannelsView: View {
                 }
             }
             await MainActor.run {
-                self.randomizedPlaylists.removeAll()
-                _ = self.generateRandomizedPlaylist(for: self.selectedChannel)
+                self.rebuildAllPlaylists()
                 self.isAnalyzing = false
             }
         }
@@ -1317,19 +1357,14 @@ private struct SenseMeStackedCard: View {
     let channel: SenseMeChannel
     let tracks: [Track]
     let relativeIndex: CGFloat
+    let isPlayingThisChannel: Bool
     let onSelect: () -> Void
     let onQuickPlay: () -> Void
 
     @State private var isHovered = false
-    @ObservedObject private var player = AudioPlayerService.shared
 
     private var isFront: Bool {
         abs(relativeIndex) < 0.45
-    }
-
-    private var isPlayingThisChannel: Bool {
-        guard let current = player.currentTrack else { return false }
-        return player.isPlaying && tracks.contains(where: { $0.id == current.id })
     }
 
     private var totalDurationSec: Double {
@@ -1592,6 +1627,7 @@ private struct SenseMeChannelTableView: View {
     var onEditTrack: ((Track) -> Void)? = nil
     var onTrimCutTrack: ((Track) -> Void)? = nil
     var onGoToTransfer: (() -> Void)? = nil
+    var onPlaybackStarted: (() -> Void)? = nil
 
     @ObservedObject private var player = AudioPlayerService.shared
     @State private var selectedTrackId: String? = nil
@@ -1599,6 +1635,7 @@ private struct SenseMeChannelTableView: View {
     private func playTrackInChannel(_ track: Track, forceBeginning: Bool = false) {
         self.selectedTrackId = track.id
         onInspectTrack?(track)
+        onPlaybackStarted?()
         if forceBeginning {
             player.play(track: track, in: allChannelTracks, startTime: nil)
         } else {
@@ -1712,6 +1749,7 @@ private struct SenseMeChannelTableView: View {
                     Button("Play Chorus Highlight (\(formatTime(highlight)))") {
                         self.selectedTrackId = tr.id
                         onInspectTrack?(tr)
+                        onPlaybackStarted?()
                         player.play(track: tr, in: allChannelTracks, startTime: highlight)
                     }
                 }
