@@ -5,6 +5,7 @@ public struct ManageLocalFoldersSheet: View {
     let onDismiss: () -> Void
 
     @ObservedObject private var localService = LocalMusicLibraryService.shared
+    @AppStorage(LocalLibraryImportHelper.policyDefaultsKey) private var nonLocalImportPolicyRaw: String = NonLocalWalkmanImportPolicy.ask.rawValue
     @State private var folderToRemove: LocalMusicFolder? = nil
     @State private var showRemoveConfirmation = false
 
@@ -54,6 +55,33 @@ public struct ManageLocalFoldersSheet: View {
                 folderListView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            // External Transfer Import Policy Bar
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WalkmanTheme.hiResGold)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("External Walkman Transfers")
+                        .font(WalkmanFont.calloutBold)
+                        .foregroundStyle(WalkmanTheme.silverLight)
+                    Text("When transferring files from outside Local Library to a Walkman:")
+                        .font(WalkmanFont.caption)
+                        .foregroundStyle(WalkmanTheme.silverMuted)
+                }
+                Spacer()
+                Picker("", selection: $nonLocalImportPolicyRaw) {
+                    ForEach(NonLocalWalkmanImportPolicy.allCases) { policy in
+                        Text(policy.title).tag(policy.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 155)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.03))
 
             Divider()
                 .overlay(Color.white.opacity(0.08))

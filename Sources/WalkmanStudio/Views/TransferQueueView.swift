@@ -25,6 +25,8 @@ public struct TransferQueueView: View {
     @State private var itemToEdit: TransferItem? = nil
     @State private var showClearConfirmation: Bool = false
     @State private var showDuplicateImportSheet: Bool = false
+    @State private var showIncludeInLocalPrompt: Bool = false
+    @State private var pendingNonLocalCount: Int = 0
 
     // Duplicate Prevention Guardrail State
     private let libraryTracks: [Track]
@@ -322,7 +324,7 @@ public struct TransferQueueView: View {
                                         showTransferProgressModal = true
                                     }
                                 } else {
-                                    startBatchTransfer(skipExistingDuplicates: true)
+                                    initiateTransferWithLocalLibraryCheck()
                                 }
                             }) {
                                 HStack(spacing: 8) {
@@ -702,6 +704,26 @@ public struct TransferQueueView: View {
                     showClearConfirmation = false
                 }
             )
+        }
+        .alert("Include in Local Music Library?", isPresented: $showIncludeInLocalPrompt) {
+            Button("Yes (This Time)") {
+                startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: true)
+            }
+            Button("Always Include") {
+                LocalLibraryImportHelper.currentPolicy = .always
+                startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: true)
+            }
+            Button("No (This Time)") {
+                startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: false)
+            }
+            Button("Never Ask") {
+                LocalLibraryImportHelper.currentPolicy = .never
+                startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: false)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            let folderName = LocalMusicLibraryService.shared.folders.first(where: { !$0.isMissing })?.displayName ?? "your Local Music Library"
+            Text("\(pendingNonLocalCount) track\(pendingNonLocalCount == 1 ? "" : "s") in this transfer \(pendingNonLocalCount == 1 ? "is" : "are") not in your Local Music Library. Would you like to also copy \(pendingNonLocalCount == 1 ? "it" : "them") (with hardware-optimized tags & artwork) into \"\(folderName)\"?")
         }
         .onChange(of: targetDriveId) { _, _ in
             recheckQueueDuplicates()
@@ -2313,10 +2335,37 @@ public struct TransferQueueView: View {
         }
     }
 
-    private func startBatchTransfer(skipExistingDuplicates: Bool = true) {
+    private func initiateTransferWithLocalLibraryCheck() {
+        let localFolders = LocalMusicLibraryService.shared.folders.filter { !$0.isMissing }
+        guard !isLocalDestination, !localFolders.isEmpty else {
+            startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: false)
+            return
+        }
+        let nonLocal = LocalLibraryImportHelper.nonLocalPendingItems(in: queue, folders: localFolders)
+        guard !nonLocal.isEmpty else {
+            startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: false)
+            return
+        }
+
+        switch LocalLibraryImportHelper.currentPolicy {
+        case .always:
+            startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: true)
+        case .never:
+            startBatchTransfer(skipExistingDuplicates: true, mirrorNonLocalToLocalLibrary: false)
+        case .ask:
+            pendingNonLocalCount = nonLocal.count
+            showIncludeInLocalPrompt = true
+        }
+    }
+
+    private func startBatchTransfer(skipExistingDuplicates: Bool = true, mirrorNonLocalToLocalLibrary: Bool = false) {
         guard let target = selectedTarget else { return }
         let pendingIndices = queue.indices.filter { queue[$0].status == .pending }
         guard !pendingIndices.isEmpty else { return }
+
+        let localFoldersSnapshot = LocalMusicLibraryService.shared.folders.filter { !$0.isMissing }
+        let primaryLocalFolderURL = localFoldersSnapshot.first?.url
+        var mirroredAnyToLocal = false
 
         transferTask?.cancel()
 
@@ -2662,6 +2711,21 @@ public struct TransferQueueView: View {
                     
                     sync()
 
+                    // Optional: Mirror non-local tracks into the user's Local Music Library with the same hardware-optimized tags & artwork
+                    if mirrorNonLocalToLocalLibrary,
+                       !isLocalDestination,
+                       let localRoot = primaryLocalFolderURL,
+                       !LocalLibraryImportHelper.isURLInLocalLibrary(src, folders: localFoldersSnapshot) {
+                        if LocalLibraryImportHelper.mirrorOptimizedTrackToLocalLibrary(
+                            optimizedFileURL: dest,
+                            artist: curArtist,
+                            album: curAlbum,
+                            targetLocalRoot: localRoot
+                        ) != nil {
+                            mirroredAnyToLocal = true
+                        }
+                    }
+
                     await MainActor.run {
                         if i < self.queue.count {
                             self.queue[i].status = .success
@@ -2709,6 +2773,8 @@ public struct TransferQueueView: View {
             if isLocalDestination {
                 LocalMusicLibraryService.shared.addFolders(urls: [targetRootDir])
                 LocalMusicLibraryService.shared.rescanFolder(url: targetRootDir)
+            } else if mirroredAnyToLocal, let localRoot = primaryLocalFolderURL {
+                LocalMusicLibraryService.shared.rescanFolder(url: localRoot)
             }
 
             await MainActor.run {
