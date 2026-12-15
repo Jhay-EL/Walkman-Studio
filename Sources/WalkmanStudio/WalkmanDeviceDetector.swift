@@ -425,6 +425,7 @@ public final class WalkmanDeviceDetector: @unchecked Sendable {
             || FileManager.default.fileExists(atPath: volumeURL.appendingPathComponent("Android/data/com.sony.walkman.musiccenter").path)
         
         let connectedUsb = WalkmanUSBDetector.shared.connectedDevices.first(where: { $0.isAndroid })
+        let connectedAnySonyUsb = WalkmanUSBDetector.shared.connectedDevices.first
         
         // Android Internal Storage Heuristic:
         let isAndroidInternalNamed = volName.contains("INTERNAL")
@@ -498,22 +499,27 @@ public final class WalkmanDeviceDetector: @unchecked Sendable {
             )
         }
         
-        // MicroSD heuristic: MUST possess authentic Sony Walkman signatures:
+        // MicroSD heuristic: MUST possess authentic Sony Walkman signatures or be mounted alongside a confirmed Sony USB Walkman:
         // 1. Sony_Card.IND (Sony format marker)
         // 2. DevIcon.fil with MUSIC/Music folder (Sony device icon)
         // 3. Sony Walkman Android package data (com.sony.walkman / com.sony.snei.walkman)
-        // 4. Volume name starts with "NW-" with MUSIC/Music folder
+        // 4. Volume name starts with "NW-" / "NWZ-" with MUSIC/Music folder
+        // 5. SD/Card/NO NAME volume with MUSIC/Music folder while a Sony Walkman USB device (Android or Sony OS like NWZ-A15) is connected
+        let isSdOrUnlabeledVol = volName.contains("SD")
+            || volName.contains("CARD")
+            || volName == "NO NAME"
+            || volName == "UNTITLED"
         let isAuthenticSonyMicroSD = hasSonyCardInd
             || (hasDevIcon && hasMusicDir)
             || (hasSonyWalkmanPackage && hasMusicDir)
-            || (volName.hasPrefix("NW-") && hasMusicDir)
-            || (volName.contains("SD") && hasMusicDir && connectedUsb != nil)
+            || ((volName.hasPrefix("NW-") || volName.hasPrefix("NWZ-")) && hasMusicDir)
+            || (isSdOrUnlabeledVol && hasMusicDir && connectedAnySonyUsb != nil)
             
         if isAuthenticSonyMicroSD {
             let model: String?
-            if let usb = connectedUsb {
+            if let usb = connectedAnySonyUsb {
                 model = usb.modelName
-            } else if volName.hasPrefix("NW-") {
+            } else if volName.hasPrefix("NW-") || volName.hasPrefix("NWZ-") {
                 model = volName
             } else if hasSonyWalkmanPackage {
                 model = WalkmanDeviceDetector.shared.currentLastKnownInternalDevice?.modelRaw ?? "NW-A300Series"
@@ -916,9 +922,10 @@ public final class WalkmanDeviceDetector: @unchecked Sendable {
         let hasDevIcon = FileManager.default.fileExists(atPath: mountUrl.appendingPathComponent("DevIcon.fil").path)
         
         let connectedUsb = WalkmanUSBDetector.shared.connectedDevices.first(where: { $0.isAndroid })
+        let connectedAnySonyUsb = WalkmanUSBDetector.shared.connectedDevices.first
 
         let seriesRaw: String
-        if let usb = connectedUsb {
+        if let usb = connectedUsb ?? connectedAnySonyUsb {
             seriesRaw = usb.modelName
         } else if name.contains("WM1ZM2") {
             seriesRaw = "NW-WM1ZM2"

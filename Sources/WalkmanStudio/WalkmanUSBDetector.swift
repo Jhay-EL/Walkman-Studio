@@ -234,16 +234,56 @@ public final class WalkmanUSBDetector: ObservableObject, @unchecked Sendable {
             )
         }
         
+        // 2b. Match known Non-Android Sony OS Walkman USB product strings (e.g. NWZ-A15, NW-A55, NW-WM1A)
+        let nonAndroidTokens: [(token: String, model: String, series: String, icon: String)] = [
+            ("A55", "NW-A55", "NW-A50 Series", "nw-a50"),
+            ("A56", "NW-A56", "NW-A50 Series", "nw-a50"),
+            ("A57", "NW-A57", "NW-A50 Series", "nw-a50"),
+            ("A45", "NW-A45", "NW-A40 Series", "nw-a40"),
+            ("A35", "NW-A35", "NW-A30 Series", "nw-a30"),
+            ("A25", "NW-A25", "NW-A20 Series", "nw-a20"),
+            ("A15", "NWZ-A15", "NW-A10 Series", "nw-a10"),
+            ("A17", "NWZ-A17", "NW-A10 Series", "nw-a10"),
+            ("ZX300", "NW-ZX300", "NW-ZX300 Series", "nw-zx300"),
+            ("WM1A", "NW-WM1A", "NW-WM1 Signature Series", "nw-wm1a"),
+            ("WM1Z", "NW-WM1Z", "NW-WM1 Signature Series", "nw-wm1z")
+        ]
+        for entry in nonAndroidTokens {
+            if upperName.contains(entry.token) {
+                return ConnectedUSBWalkman(
+                    modelName: entry.model,
+                    seriesName: entry.series,
+                    vendorId: vendorId,
+                    productId: productId,
+                    serialNumber: serial,
+                    isAndroid: false,
+                    iconKey: entry.icon
+                )
+            }
+        }
+
         // 3. Fallback for any Sony Walkman USB device (Vendor ID 0x054c confirmed)
-        if upperName.contains("WALKMAN") {
+        if upperName.contains("NWZ-") {
             return ConnectedUSBWalkman(
-                modelName: "Android Walkman",
-                seriesName: "Android Walkman Series",
+                modelName: productName.isEmpty ? "Sony Walkman" : productName,
+                seriesName: "Sony OS Walkman",
                 vendorId: vendorId,
                 productId: productId,
                 serialNumber: serial,
-                isAndroid: true,
-                iconKey: "nw-a300"
+                isAndroid: false,
+                iconKey: "nw-a10"
+            )
+        }
+        if upperName.contains("WALKMAN") {
+            let looksAndroid = upperName.contains("ANDROID") || upperName.contains("MTP")
+            return ConnectedUSBWalkman(
+                modelName: looksAndroid ? "Android Walkman" : "Sony Walkman",
+                seriesName: looksAndroid ? "Android Walkman Series" : "Sony OS Walkman",
+                vendorId: vendorId,
+                productId: productId,
+                serialNumber: serial,
+                isAndroid: looksAndroid,
+                iconKey: looksAndroid ? "nw-a300" : "nw-a50"
             )
         }
         

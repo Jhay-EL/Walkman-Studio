@@ -740,11 +740,17 @@ public final class WalkmanEngine: @unchecked Sendable {
         let percentUsed = totalBytes > 0 ? (Double(usedBytes) / Double(totalBytes)) * 100.0 : 0.0
 
         let musicDir = resolvedMusicDirectory(at: url, fallbackToRoot: true)
+        let upperVolName = url.lastPathComponent.uppercased()
+        let hasSonyCard = FileManager.default.fileExists(atPath: url.appendingPathComponent("Sony_Card.IND").path)
+            || FileManager.default.fileExists(atPath: url.appendingPathComponent("SONY_CARD.IND").path)
+        let inferredType: DriveType = (hasSonyCard || upperVolName.contains("SD") || upperVolName.contains("CARD") || upperVolName == "NO NAME")
+            ? .microsd
+            : .internal
 
         return WalkmanDrive(
             name: driveName,
             mountPoint: url.path,
-            type: .internal,
+            type: inferredType,
             totalBytes: totalBytes,
             usedBytes: usedBytes,
             freeBytes: freeBytes,
@@ -867,7 +873,15 @@ public final class WalkmanEngine: @unchecked Sendable {
         if !internalCandidates.isEmpty {
             for cand in candidates {
                 let upperName = cand.name.uppercased()
-                let isSdNamed = upperName == "SD_CARD" || upperName.contains("SD_CARD") || upperName.contains("MEMORY_CARD") || upperName.contains("SONY_CARD")
+                let isSdNamed = upperName == "SD_CARD"
+                    || upperName.contains("SD_CARD")
+                    || upperName.contains("SDCARD")
+                    || upperName.contains("MICROSD")
+                    || upperName.contains("MICRO_SD")
+                    || upperName.contains("MEMORY_CARD")
+                    || upperName.contains("SONY_CARD")
+                    || upperName == "NO NAME"
+                    || upperName == "UNTITLED"
                 let hasMusic = FileManager.default.fileExists(atPath: cand.url.appendingPathComponent("MUSIC").path)
                     || FileManager.default.fileExists(atPath: cand.url.appendingPathComponent("Music").path)
                 
