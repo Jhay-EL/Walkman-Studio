@@ -121,8 +121,14 @@ public final class AudioPlayerService: NSObject, ObservableObject, @unchecked Se
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
-            self?.playNext(isManualSkip: false)
+        ) { [weak self] notification in
+            guard let self = self else { return }
+            if let finishedItem = notification.object as? AVPlayerItem,
+               let activeItem = self.player.currentItem,
+               finishedItem !== activeItem {
+                return
+            }
+            self.playNext(isManualSkip: false)
         }
     }
 
