@@ -1824,6 +1824,33 @@ public struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .manageLocalFolders)) { _ in
             self.showManageFoldersSheet = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .trackMetadataDidUpdate)) { notif in
+            guard let userInfo = notif.userInfo else { return }
+            var incoming: [Track] = []
+            if let list = userInfo["tracks"] as? [Track] {
+                incoming = list
+            } else if let single = userInfo["track"] as? Track {
+                incoming = [single]
+            }
+            guard !incoming.isEmpty else { return }
+
+            // Only update if at least one track belongs to the active Walkman drive or driveCache and actually changed
+            var incomingMap: [String: Track] = [:]
+            for tr in incoming { incomingMap[tr.fullPath] = tr }
+            let needsActiveUpdate = self.tracks.contains { tr in
+                if let updated = incomingMap[tr.fullPath] { return updated != tr }
+                return false
+            }
+            let needsCacheUpdate = !needsActiveUpdate && self.driveCache.values.contains { cached in
+                cached.tracks.contains { tr in
+                    if let updated = incomingMap[tr.fullPath] { return updated != tr }
+                    return false
+                }
+            }
+            if needsActiveUpdate || needsCacheUpdate {
+                self.updateTracksInMemory(incoming)
+            }
+        }
         .sheet(isPresented: $showAboutSheet) {
             AboutWalkmanStudioView(
                 currentDeviceInfo: deviceInfo,
