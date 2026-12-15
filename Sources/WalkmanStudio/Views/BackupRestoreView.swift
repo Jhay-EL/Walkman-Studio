@@ -474,28 +474,21 @@ public struct BackupRestoreView: View {
 
     // MARK: - Top Bar
     private var topBar: some View {
-        ViewThatFits(in: .horizontal) {
-            // Wide layout
-            HStack(spacing: 16) {
-                topBarTitleGroup(compactSubtitle: false)
-                Spacer(minLength: 12)
-                topBarModeSwitcher
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+        HStack(spacing: 16) {
+            topBarTitleGroup
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-            // Compact/Narrow layout
-            VStack(alignment: .leading, spacing: 10) {
-                topBarTitleGroup(compactSubtitle: true)
-                topBarModeSwitcher
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            topBarModeSwitcher
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
     }
 
-    private func topBarTitleGroup(compactSubtitle: Bool) -> some View {
-        HStack(spacing: 10) {
+    private var topBarTitleGroup: some View {
+        let subtitle = "Safeguard or restore your Walkman library locally to your Mac or direct to an external drive"
+        return HStack(spacing: 10) {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(0.08))
@@ -507,18 +500,23 @@ public struct BackupRestoreView: View {
                     .foregroundStyle(WalkmanTheme.silverLight)
             }
             .shadow(color: Color.black.opacity(0.20), radius: 3, y: 1)
+            .fixedSize()
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Backup & Restore")
                     .font(WalkmanFont.title2)
                     .foregroundStyle(WalkmanTheme.silverLight)
                     .lineLimit(1)
+                    .truncationMode(.tail)
 
-                Text(compactSubtitle ? "Safeguard or restore your Walkman library locally or to external storage" : "Safeguard or restore your Walkman library locally to your Mac or direct to an external drive")
+                Text(subtitle)
                     .font(WalkmanFont.callout)
                     .foregroundStyle(WalkmanTheme.silverMuted)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(subtitle)
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
     }
 
