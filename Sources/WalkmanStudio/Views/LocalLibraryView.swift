@@ -107,6 +107,7 @@ public struct LocalLibraryView: View {
     @State private var isSearchExpanded: Bool = false
     @State private var isDropTargeted: Bool = false
     @State private var isImportHovered: Bool = false
+    @State private var toolbarWidth: CGFloat = 0
     @State private var folderToRemove: LocalMusicFolder? = nil
     @State private var showRemoveConfirmation: Bool = false
     @Namespace private var modeAnimationNamespace
@@ -488,25 +489,39 @@ public struct LocalLibraryView: View {
             // -----------------------------------------------------------------
             // macOS 27 LIQUID GLASS TOP MENU / NAVIGATION TOOLBAR
             // -----------------------------------------------------------------
-            ViewThatFits(in: .horizontal) {
-                wideTopBar(isCompactSegmented: false, minWidth: 740)
-                wideTopBar(isCompactSegmented: true, minWidth: 700)
-                dropdownTopBar
-                compactTopBar
-                narrowTopBar
-            }
-            .animation(.spring(response: 0.35, dampingFraction: 0.84), value: isSearchExpanded)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color.clear)
-            .overlay(
-                VStack {
-                    Spacer()
-                    Rectangle()
-                        .fill(Color.white.opacity(0.06))
-                        .frame(height: 0.8)
-                }
-            )
+            adaptiveTopBar
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(.spring(response: 0.35, dampingFraction: 0.84), value: isSearchExpanded)
+                .animation(.spring(response: 0.36, dampingFraction: 0.82), value: useIconOnlyActionButtons)
+                .animation(.spring(response: 0.34, dampingFraction: 0.84), value: toolbarDisplayLayout)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear {
+                                var transaction = Transaction()
+                                transaction.disablesAnimations = true
+                                withTransaction(transaction) {
+                                    toolbarWidth = geo.size.width
+                                }
+                            }
+                            .onChange(of: geo.size.width) { _, newWidth in
+                                if abs(newWidth - toolbarWidth) > 0.5 {
+                                    toolbarWidth = newWidth
+                                }
+                            }
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.clear)
+                .overlay(
+                    VStack {
+                        Spacer()
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 0.8)
+                    }
+                )
 
             // -----------------------------------------------------------------
             // MISSING OR RENAMED FOLDERS RESILIENCE BANNER
@@ -808,73 +823,59 @@ public struct LocalLibraryView: View {
     }
 
     // -------------------------------------------------------------------------
-    // TOP NAVIGATION TOOLBAR LAYOUTS (WIDE / COMPACT / NARROW)
+    // TOP NAVIGATION TOOLBAR LAYOUTS (ADAPTIVE SINGLE-LINE WITH FLUID MORPHING)
     // -------------------------------------------------------------------------
-    private func wideTopBar(isCompactSegmented: Bool, minWidth: CGFloat) -> some View {
-        HStack(spacing: isCompactSegmented ? 6 : 8) {
-            searchFieldView
-                .fixedSize(horizontal: true, vertical: false)
-
-            displayBySegmentedControl(isCompact: isCompactSegmented)
-                .fixedSize(horizontal: true, vertical: false)
-
-            combinedFilterSortMenu
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer(minLength: 4)
-
-            if !isSearchExpanded {
-                toolbarActionButtons
-                    .fixedSize(horizontal: true, vertical: false)
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity
-                                .combined(with: .move(edge: .trailing))
-                                .combined(with: .scale(scale: 0.92, anchor: .trailing)),
-                            removal: .opacity
-                                .combined(with: .move(edge: .trailing))
-                                .combined(with: .scale(scale: 0.92, anchor: .trailing))
-                        )
-                    )
-            }
-        }
-        .frame(minWidth: minWidth)
+    private enum ToolbarDisplayLayout: Equatable {
+        case wideFull
+        case wideCompact
+        case dropdown
+        case twoRow
     }
 
-    private var dropdownTopBar: some View {
-        HStack(spacing: 6) {
-            searchFieldView
-                .fixedSize(horizontal: true, vertical: false)
+    private var hasSyncButton: Bool {
+        !drives.isEmpty && onOpenSyncSheet != nil
+    }
 
-            displayByDropdownMenu
-                .fixedSize(horizontal: true, vertical: false)
+    private var toolbarDisplayLayout: ToolbarDisplayLayout {
+        guard toolbarWidth > 0 else { return .dropdown }
+        let fullThreshold: CGFloat = hasSyncButton ? 1010 : 860
+        let compactThreshold: CGFloat = hasSyncButton ? 965 : 815
+        let twoRowThreshold: CGFloat = displayMode == .recentlyAdded ? 470 : 415
 
-            combinedFilterSortMenu
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer(minLength: 4)
-
-            if !isSearchExpanded {
-                toolbarActionButtons
-                    .fixedSize(horizontal: true, vertical: false)
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity
-                                .combined(with: .move(edge: .trailing))
-                                .combined(with: .scale(scale: 0.92, anchor: .trailing)),
-                            removal: .opacity
-                                .combined(with: .move(edge: .trailing))
-                                .combined(with: .scale(scale: 0.92, anchor: .trailing))
-                        )
-                    )
-            }
+        if toolbarWidth >= fullThreshold {
+            return .wideFull
+        } else if toolbarWidth >= compactThreshold {
+            return .wideCompact
+        } else if toolbarWidth >= twoRowThreshold {
+            return .dropdown
+        } else {
+            return .twoRow
         }
     }
 
-    private var compactTopBar: some View {
+    private var useIconOnlyActionButtons: Bool {
+        guard toolbarWidth > 0 else { return false }
+        let iconOnlyThreshold: CGFloat = hasSyncButton
+            ? (displayMode == .recentlyAdded ? 680 : 625)
+            : (displayMode == .recentlyAdded ? 530 : 475)
+        return toolbarWidth < iconOnlyThreshold
+    }
+
+    private var adaptiveTopBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: toolbarDisplayLayout == .wideFull ? 8 : 6) {
                 searchFieldView
+                    .fixedSize(horizontal: true, vertical: false)
+
+                if toolbarDisplayLayout == .wideFull || toolbarDisplayLayout == .wideCompact {
+                    displayBySegmentedControl(isCompact: toolbarDisplayLayout == .wideCompact)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                } else if toolbarDisplayLayout == .dropdown {
+                    displayByDropdownMenu
+                        .fixedSize(horizontal: true, vertical: false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                }
 
                 combinedFilterSortMenu
                     .fixedSize(horizontal: true, vertical: false)
@@ -882,7 +883,7 @@ public struct LocalLibraryView: View {
                 Spacer(minLength: 4)
 
                 if !isSearchExpanded {
-                    toolbarActionButtons
+                    toolbarActionButtons(isIconOnly: useIconOnlyActionButtons)
                         .fixedSize(horizontal: true, vertical: false)
                         .transition(
                             .asymmetric(
@@ -897,42 +898,13 @@ public struct LocalLibraryView: View {
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                displayBySegmentedControl(isCompact: true)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.vertical, 1)
-            }
-        }
-    }
-
-    private var narrowTopBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                searchFieldView
-                combinedFilterSortMenu
-                    .fixedSize(horizontal: true, vertical: false)
-                
-                Spacer(minLength: 4)
-                
-                if !isSearchExpanded {
-                    toolbarActionButtons
-                        .transition(
-                            .asymmetric(
-                                insertion: .opacity
-                                    .combined(with: .move(edge: .trailing))
-                                    .combined(with: .scale(scale: 0.92, anchor: .trailing)),
-                                removal: .opacity
-                                    .combined(with: .move(edge: .trailing))
-                                    .combined(with: .scale(scale: 0.92, anchor: .trailing))
-                            )
-                        )
+            if toolbarDisplayLayout == .twoRow {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    displayBySegmentedControl(isCompact: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.vertical, 1)
                 }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                displayBySegmentedControl(isCompact: true)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.vertical, 1)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -966,7 +938,7 @@ public struct LocalLibraryView: View {
         )
     }
 
-    private var toolbarActionButtons: some View {
+    private func toolbarActionButtons(isIconOnly: Bool = false) -> some View {
         HStack(spacing: 6) {
             Button(action: togglePlaybackAll) {
                 Image(systemName: isPlayingFromVisibleList ? "pause.fill" : "play.fill")
@@ -1014,38 +986,63 @@ public struct LocalLibraryView: View {
 
             if !drives.isEmpty, let openSync = onOpenSyncSheet {
                 Button(action: openSync) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: isIconOnly ? 0 : 6) {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: isIconOnly ? 13 : 12.5, weight: .semibold))
                             .foregroundStyle(WalkmanTheme.hiResGold)
-                        Text("Sync to Walkman")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .frame(width: 16, height: 16)
+
+                        if !isIconOnly {
+                            Text("Sync to Walkman")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .transition(
+                                    .asymmetric(
+                                        insertion: .opacity.combined(with: .scale(scale: 0.88, anchor: .leading)),
+                                        removal: .opacity.combined(with: .scale(scale: 0.88, anchor: .leading))
+                                    )
+                                )
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
+                    .padding(.horizontal, isIconOnly ? 0 : 12)
+                    .frame(minWidth: 36, minHeight: 36, maxHeight: 36)
+                    .clipped()
                 }
                 .buttonStyle(LiquidGlassButtonStyle(variant: .glass, cornerRadius: 18))
-                .help("Configure and sync selected Local Library albums with your connected Sony Walkman")
+                .help("Sync to Walkman — Configure and sync selected Local Library albums with your connected Sony Walkman")
             }
 
-            importFolderButton
+            importFolderButton(isIconOnly: isIconOnly)
         }
     }
 
-    private var importFolderButton: some View {
+    private func importFolderButton(isIconOnly: Bool = false) -> some View {
         Button(action: openFolderPicker) {
-            HStack(spacing: 7) {
+            HStack(spacing: isIconOnly ? 0 : 7) {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(isImportHovered ? WalkmanTheme.hiResGold : WalkmanTheme.silverLight)
-                Text("Import Folder")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isImportHovered ? Color.white : Color.white.opacity(0.88))
+                    .frame(width: 16, height: 16)
+
+                if !isIconOnly {
+                    Text("Import Folder")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(isImportHovered ? Color.white : Color.white.opacity(0.88))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .transition(
+                            .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.88, anchor: .leading)),
+                                removal: .opacity.combined(with: .scale(scale: 0.88, anchor: .leading))
+                            )
+                        )
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .frame(height: 36)
+            .padding(.horizontal, isIconOnly ? 0 : 14)
+            .frame(minWidth: 36, minHeight: 36, maxHeight: 36)
+            .clipped()
             .background(
                 ZStack {
                     Capsule()
