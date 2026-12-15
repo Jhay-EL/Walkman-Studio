@@ -276,6 +276,7 @@ public final class TransferQueueService: ObservableObject {
 
             // Hardware Compliance 2: Strict ID3v2.3 UTF-16 on MP3 / Vorbis Comments on FLAC
             let lyrics = AudioTagger.shared.extractLyrics(fileURL: src)
+            let curAlbumArtist = track.albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
             if ext == "mp3" || ext == "flac" || ext == "m4a" {
                 try? AudioTagger.shared.writeMetadata(
                     fileURL: dest,
@@ -286,7 +287,8 @@ public final class TransferQueueService: ObservableObject {
                     year: track.year.isEmpty ? nil : track.year,
                     genre: track.genre.isEmpty ? nil : track.genre,
                     coverArtData: finalArtData,
-                    lyrics: lyrics
+                    lyrics: lyrics,
+                    albumArtist: curAlbumArtist.isEmpty ? nil : curAlbumArtist
                 )
             }
 

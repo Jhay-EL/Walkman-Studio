@@ -31,6 +31,7 @@ public struct SongMetadataEditorSheet: View {
     // Tag fields
     @State private var title: String = ""
     @State private var artist: String = ""
+    @State private var albumArtist: String = ""
     @State private var album: String = ""
     @State private var trackNumber: String = ""
     @State private var year: String = ""
@@ -101,6 +102,7 @@ public struct SongMetadataEditorSheet: View {
     private var isModified: Bool {
         title != track.title ||
         artist != track.artist ||
+        albumArtist != track.albumArtist ||
         album != track.album ||
         trackNumber != track.trackNum ||
         year != track.year ||
@@ -146,6 +148,7 @@ public struct SongMetadataEditorSheet: View {
     private func loadInitialData() {
         title = track.title
         artist = track.artist
+        albumArtist = track.albumArtist
         album = track.album
         trackNumber = track.trackNum
         year = track.year
@@ -181,6 +184,9 @@ public struct SongMetadataEditorSheet: View {
                 self.lyricsDraft = lyr ?? ""
 
                 if let m = meta {
+                    if self.albumArtist.isEmpty && !m.albumArtist.isEmpty {
+                        self.albumArtist = m.albumArtist
+                    }
                     if self.year.isEmpty && !m.year.isEmpty {
                         self.year = m.year
                     }
@@ -408,6 +414,7 @@ public struct SongMetadataEditorSheet: View {
         let currentTrack = self.track
         let saveTitle = self.title
         let saveArtist = self.artist
+        let saveAlbumArtist = self.albumArtist
         let saveAlbum = self.album
         let saveTrackNum = self.trackNumber
         let saveYear = self.year
@@ -429,7 +436,8 @@ public struct SongMetadataEditorSheet: View {
                     year: saveYear,
                     genre: saveGenre,
                     coverArtData: saveCover,
-                    lyrics: saveLyricsText.isEmpty ? nil : saveLyricsText
+                    lyrics: saveLyricsText.isEmpty ? nil : saveLyricsText,
+                    albumArtist: saveAlbumArtist
                 )
 
                 // 2. Hardware Compliance: Synchronized Companion .LRC Lyrics for Sony Walkman
@@ -459,6 +467,7 @@ public struct SongMetadataEditorSheet: View {
                     fullPath: currentTrack.fullPath,
                     title: saveTitle,
                     artist: saveArtist,
+                    albumArtist: saveAlbumArtist,
                     album: saveAlbum,
                     trackNum: saveTrackNum,
                     year: saveYear,
@@ -469,6 +478,7 @@ public struct SongMetadataEditorSheet: View {
                 var updatedTrack = currentTrack
                 updatedTrack.title = saveTitle
                 updatedTrack.artist = saveArtist
+                updatedTrack.albumArtist = saveAlbumArtist
                 updatedTrack.album = saveAlbum
                 updatedTrack.trackNum = saveTrackNum
                 updatedTrack.year = saveYear
@@ -794,8 +804,10 @@ public struct SongMetadataEditorSheet: View {
 
                     HStack(spacing: 12) {
                         EditorField(label: "Artist", text: $artist)
-                        EditorField(label: "Album", text: $album)
+                        EditorField(label: "Album Artist", text: $albumArtist)
                     }
+
+                    EditorField(label: "Album", text: $album)
 
                     HStack(spacing: 12) {
                         EditorField(label: "Track #", text: $trackNumber)

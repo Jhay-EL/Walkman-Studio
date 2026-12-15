@@ -124,6 +124,7 @@ public struct Track: Identifiable, Hashable, Sendable {
     public let format: String // "FLAC", "MP3", "M4A", etc.
     public var title: String
     public var artist: String
+    public var albumArtist: String
     public var album: String
     public var trackNum: String
     public var year: String
@@ -149,6 +150,7 @@ public struct Track: Identifiable, Hashable, Sendable {
         format: String,
         title: String,
         artist: String,
+        albumArtist: String = "",
         album: String,
         trackNum: String,
         year: String,
@@ -173,6 +175,7 @@ public struct Track: Identifiable, Hashable, Sendable {
         self.format = format
         self.title = title
         self.artist = artist
+        self.albumArtist = albumArtist
         self.album = album
         self.trackNum = trackNum
         self.year = year
@@ -207,6 +210,15 @@ extension Track {
     /// Extracts the primary artist name, stripping guest/featured artists (e.g. "6CycleMind, Ebe Dancel" -> "6CycleMind").
     public var primaryArtist: String {
         Track.parsePrimaryAndFeaturedArtist(from: artist).primary
+    }
+
+    /// Returns the explicit Album Artist tag (`TPE2` / `ALBUMARTIST` / `aART`) if present, otherwise falls back to `primaryArtist`.
+    public var effectiveAlbumArtist: String {
+        let trimmed = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed.lowercased() != "unknown artist" && trimmed.lowercased() != "unknown" {
+            return trimmed
+        }
+        return primaryArtist
     }
 
     /// Whether this track belongs to Language Study mode (/LEARNING/ or language/audiobook/podcast genre)
@@ -644,6 +656,7 @@ public struct TransferItem: Identifiable, Sendable {
     // Metadata Properties
     public var title: String
     public var artist: String
+    public var albumArtist: String
     public var album: String
     public var trackNumber: String
     public var year: String
@@ -676,6 +689,7 @@ public struct TransferItem: Identifiable, Sendable {
         status: TransferStatus = .pending,
         title: String = "",
         artist: String = "",
+        albumArtist: String = "",
         album: String = "",
         trackNumber: String = "1",
         year: String = "",
@@ -702,6 +716,7 @@ public struct TransferItem: Identifiable, Sendable {
         self.status = status
         self.title = title
         self.artist = artist
+        self.albumArtist = albumArtist
         self.album = album
         self.trackNumber = trackNumber
         self.year = year
@@ -763,9 +778,17 @@ public struct TransferItem: Identifiable, Sendable {
     }
 }
 
+public enum ArtistGroupingMode: String, CaseIterable, Identifiable, Sendable {
+    case artist = "Artists"
+    case albumArtist = "Album Artists"
+
+    public var id: String { rawValue }
+}
+
 public struct AudioFileMetadata: Sendable {
     public var title: String = ""
     public var artist: String = ""
+    public var albumArtist: String = ""
     public var album: String = ""
     public var trackNumber: String = ""
     public var year: String = ""
@@ -780,6 +803,7 @@ public struct AudioFileMetadata: Sendable {
     public init(
         title: String = "",
         artist: String = "",
+        albumArtist: String = "",
         album: String = "",
         trackNumber: String = "",
         year: String = "",
@@ -793,6 +817,7 @@ public struct AudioFileMetadata: Sendable {
     ) {
         self.title = title
         self.artist = artist
+        self.albumArtist = albumArtist
         self.album = album
         self.trackNumber = trackNumber
         self.year = year

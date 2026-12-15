@@ -3,6 +3,8 @@ import SQLite3
 import AppKit
 import Combine
 
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
 public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendable {
     public static let shared = LocalMusicLibraryService()
 
@@ -117,6 +119,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         """
 
         sqlite3_exec(db, schema, nil, nil, nil)
+        sqlite3_exec(db, "ALTER TABLE local_library_tracks ADD COLUMN album_artist TEXT DEFAULT '';", nil, nil, nil)
     }
 
     // -------------------------------------------------------------------------
@@ -161,7 +164,8 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         let trackQuery = """
         SELECT full_path, mtime, size, format, title, artist, album, track_num, year, genre,
                duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
-               is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec
+               is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec,
+               album_artist
         FROM local_library_tracks;
         """
         var tStmt: OpaquePointer?
@@ -194,9 +198,11 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 let channelsStr = sqlite3_column_text(tStmt, 21).map { String(cString: $0) } ?? ""
                 let sChannels = channelsStr.isEmpty ? [] : channelsStr.components(separatedBy: ",")
                 let sHighlight = sqlite3_column_double(tStmt, 22)
+                let rawAlbumArtist = sqlite3_column_text(tStmt, 23).map { String(cString: $0) } ?? ""
 
                 let cleanTitle = WalkmanEngine.sanitizeWalkmanText(title)
                 let cleanArtist = WalkmanEngine.sanitizeWalkmanText(artist, stripExplicitMarkers: false)
+                let cleanAlbumArtist = WalkmanEngine.sanitizeWalkmanText(rawAlbumArtist, stripExplicitMarkers: false)
                 let cleanAlbum = WalkmanEngine.sanitizeWalkmanText(album)
                 let fallbackTitle = WalkmanEngine.sanitizeWalkmanText(URL(fileURLWithPath: fPath).deletingPathExtension().lastPathComponent)
 
@@ -207,6 +213,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     format: fmt,
                     title: cleanTitle.isEmpty ? (fallbackTitle.isEmpty ? "Unknown Track" : fallbackTitle) : cleanTitle,
                     artist: cleanArtist.isEmpty ? "Unknown Artist" : cleanArtist,
+                    albumArtist: cleanAlbumArtist,
                     album: cleanAlbum.isEmpty ? "Unknown Album" : cleanAlbum,
                     trackNum: trackNum.trimmingCharacters(in: CharacterSet(charactersIn: " '\"")),
                     year: year,
@@ -275,9 +282,9 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     let name = url.lastPathComponent.isEmpty ? "Music Folder" : url.lastPathComponent
                     let now = Date().timeIntervalSince1970
 
-                    sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(stmt, 2, (path as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(stmt, 3, (name as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(stmt, 1, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 2, (path as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 3, (name as NSString).utf8String, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_double(stmt, 4, now)
                     sqlite3_bind_double(stmt, 5, now)
                     sqlite3_step(stmt)
@@ -317,7 +324,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
             let delTracks = "DELETE FROM local_library_tracks WHERE folder_id = ?;"
             var tStmt: OpaquePointer?
             if sqlite3_prepare_v2(db, delTracks, -1, &tStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(tStmt, 1, (id as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(tStmt, 1, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                 sqlite3_step(tStmt)
                 sqlite3_finalize(tStmt)
             }
@@ -325,7 +332,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
             let delFolder = "DELETE FROM local_library_folders WHERE id = ?;"
             var fStmt: OpaquePointer?
             if sqlite3_prepare_v2(db, delFolder, -1, &fStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(fStmt, 1, (id as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(fStmt, 1, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                 sqlite3_step(fStmt)
                 sqlite3_finalize(fStmt)
             }
@@ -364,9 +371,9 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         let updateFolderSql = "UPDATE local_library_folders SET path = ?, display_name = ? WHERE id = ?;"
         var fStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, updateFolderSql, -1, &fStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(fStmt, 1, (newPath as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(fStmt, 2, (newName as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(fStmt, 3, (id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(fStmt, 1, (newPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(fStmt, 2, (newName as NSString).utf8String, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(fStmt, 3, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
             sqlite3_step(fStmt)
             sqlite3_finalize(fStmt)
         }
@@ -376,7 +383,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         var tSelectStmt: OpaquePointer?
         var trackReplacements: [(oldFull: String, newFull: String, relPath: String)] = []
         if sqlite3_prepare_v2(db, trackQuery, -1, &tSelectStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(tSelectStmt, 1, (id as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(tSelectStmt, 1, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
             while sqlite3_step(tSelectStmt) == SQLITE_ROW {
                 let oldFullPath = String(cString: sqlite3_column_text(tSelectStmt, 0))
                 let relPath = sqlite3_column_text(tSelectStmt, 1).map { String(cString: $0) } ?? URL(fileURLWithPath: oldFullPath).lastPathComponent
@@ -397,9 +404,9 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         var tUpdateStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, updateTrackSql, -1, &tUpdateStmt, nil) == SQLITE_OK {
             for item in trackReplacements {
-                sqlite3_bind_text(tUpdateStmt, 1, (item.newFull as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(tUpdateStmt, 2, (item.oldFull as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(tUpdateStmt, 3, (id as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(tUpdateStmt, 1, (item.newFull as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(tUpdateStmt, 2, (item.oldFull as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(tUpdateStmt, 3, (id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                 sqlite3_step(tUpdateStmt)
                 sqlite3_reset(tUpdateStmt)
             }
@@ -507,7 +514,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 let q = "SELECT full_path, mtime, size FROM local_library_tracks WHERE folder_id = ?;"
                 var stmt: OpaquePointer?
                 if sqlite3_prepare_v2(db, q, -1, &stmt, nil) == SQLITE_OK {
-                    sqlite3_bind_text(stmt, 1, (folder.id as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(stmt, 1, (folder.id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                     while sqlite3_step(stmt) == SQLITE_ROW {
                         let path = String(cString: sqlite3_column_text(stmt, 0))
                         let mtime = sqlite3_column_double(stmt, 1)
@@ -571,7 +578,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     var dStmt: OpaquePointer?
                     if sqlite3_prepare_v2(db, delSql, -1, &dStmt, nil) == SQLITE_OK {
                         for delPath in deletedPaths {
-                            sqlite3_bind_text(dStmt, 1, (delPath as NSString).utf8String, -1, nil)
+                            sqlite3_bind_text(dStmt, 1, (delPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                             sqlite3_step(dStmt)
                             sqlite3_reset(dStmt)
                             updatedTracksMap.removeValue(forKey: delPath)
@@ -595,8 +602,8 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 INSERT OR REPLACE INTO local_library_tracks
                 (full_path, folder_id, mtime, size, format, title, artist, album, track_num, year, genre,
                  duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
-                 is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec, album_artist)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 var insertStmt: OpaquePointer?
                 if let db = db {
@@ -610,6 +617,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     let senseMe = (try? SenseMeEngine.shared.analyzeTrackOnBoard(fileURL: fileURL, metadata: meta, injectSMFM: false)) ?? .notAnalyzed
                     let cleanTitle = WalkmanEngine.sanitizeWalkmanText(meta?.title ?? "")
                     let cleanArtist = WalkmanEngine.sanitizeWalkmanText(meta?.artist ?? "", stripExplicitMarkers: false)
+                    let cleanAlbumArtist = WalkmanEngine.sanitizeWalkmanText(meta?.albumArtist ?? "", stripExplicitMarkers: false)
                     let cleanAlbum = WalkmanEngine.sanitizeWalkmanText(meta?.album ?? "")
                     let fallbackStem = WalkmanEngine.sanitizeWalkmanText(fileURL.deletingPathExtension().lastPathComponent)
 
@@ -633,6 +641,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                         format: item.ext.uppercased(),
                         title: title,
                         artist: artist,
+                        albumArtist: cleanAlbumArtist,
                         album: album,
                         trackNum: trackNum,
                         year: year,
@@ -656,30 +665,31 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     updatedTracksMap[item.fullPath] = tr
 
                     if let stmt = insertStmt {
-                        sqlite3_bind_text(stmt, 1, (item.fullPath as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 2, (folder.id as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 1, (item.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 2, (folder.id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_bind_double(stmt, 3, item.mtime)
                         sqlite3_bind_int64(stmt, 4, item.size)
-                        sqlite3_bind_text(stmt, 5, (item.ext.uppercased() as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 6, (title as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 7, (artist as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 8, (album as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 9, (trackNum as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 10, (year as NSString).utf8String, -1, nil)
-                        sqlite3_bind_text(stmt, 11, (genre as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 5, (item.ext.uppercased() as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 6, (title as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 7, (artist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 8, (album as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 9, (trackNum as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 10, (year as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 11, (genre as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_bind_double(stmt, 12, duration)
                         sqlite3_bind_int(stmt, 13, Int32(bitrate))
                         sqlite3_bind_int(stmt, 14, Int32(sampleRate))
                         sqlite3_bind_int(stmt, 15, Int32(bitsPerSample))
                         sqlite3_bind_int(stmt, 16, hasArt ? 1 : 0)
-                        sqlite3_bind_text(stmt, 17, (item.relPath as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 17, (item.relPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_bind_double(stmt, 18, dateAdded.timeIntervalSince1970)
                         sqlite3_bind_int(stmt, 19, senseMe.isAnalyzed ? 1 : 0)
                         sqlite3_bind_double(stmt, 20, senseMe.bpm)
                         sqlite3_bind_double(stmt, 21, senseMe.valence)
                         sqlite3_bind_double(stmt, 22, senseMe.arousal)
-                        sqlite3_bind_text(stmt, 23, (senseMe.channels.joined(separator: ",") as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 23, (senseMe.channels.joined(separator: ",") as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_bind_double(stmt, 24, senseMe.highlightSec)
+                        sqlite3_bind_text(stmt, 25, (cleanAlbumArtist as NSString).utf8String, -1, SQLITE_TRANSIENT)
 
                         sqlite3_step(stmt)
                         sqlite3_reset(stmt)
@@ -709,7 +719,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     sqlite3_bind_double(uStmt, 1, Date().timeIntervalSince1970)
                     sqlite3_bind_int(uStmt, 2, Int32(totalFolderTracks))
                     sqlite3_bind_int64(uStmt, 3, totalFolderBytes)
-                    sqlite3_bind_text(uStmt, 4, (folder.id as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(uStmt, 4, (folder.id as NSString).utf8String, -1, SQLITE_TRANSIENT)
                     sqlite3_step(uStmt)
                     sqlite3_finalize(uStmt)
                 }
@@ -762,18 +772,19 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         if let db = getDB() {
             let sql = """
             UPDATE local_library_tracks
-            SET title = ?, artist = ?, album = ?, track_num = ?, year = ?, genre = ?
+            SET title = ?, artist = ?, album_artist = ?, album = ?, track_num = ?, year = ?, genre = ?
             WHERE full_path = ?;
             """
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (track.title as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (track.artist as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 3, (track.album as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 4, (track.trackNum as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 5, (track.year as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 6, (track.genre as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 7, (track.fullPath as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (track.title as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, (track.artist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, (track.albumArtist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, (track.album as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 5, (track.trackNum as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 6, (track.year as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 7, (track.genre as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 8, (track.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                 sqlite3_step(stmt)
                 sqlite3_finalize(stmt)
             }
@@ -789,7 +800,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
             let sql = "DELETE FROM local_library_tracks WHERE full_path = ?;"
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (track.fullPath as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (track.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                 sqlite3_step(stmt)
                 sqlite3_finalize(stmt)
             }
@@ -836,9 +847,9 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                         sqlite3_bind_double(stmt, 2, senseMe.bpm)
                         sqlite3_bind_double(stmt, 3, senseMe.valence)
                         sqlite3_bind_double(stmt, 4, senseMe.arousal)
-                        sqlite3_bind_text(stmt, 5, (senseMe.channels.joined(separator: ",") as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 5, (senseMe.channels.joined(separator: ",") as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_bind_double(stmt, 6, senseMe.highlightSec)
-                        sqlite3_bind_text(stmt, 7, (tr.fullPath as NSString).utf8String, -1, nil)
+                        sqlite3_bind_text(stmt, 7, (tr.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                         sqlite3_step(stmt)
                         sqlite3_reset(stmt)
                     }
@@ -890,9 +901,9 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                     sqlite3_bind_double(stmt, 1, info.bpm)
                     sqlite3_bind_double(stmt, 2, info.valence)
                     sqlite3_bind_double(stmt, 3, info.arousal)
-                    sqlite3_bind_text(stmt, 4, (info.channels.joined(separator: ",") as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(stmt, 4, (info.channels.joined(separator: ",") as NSString).utf8String, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_double(stmt, 5, info.highlightSec)
-                    sqlite3_bind_text(stmt, 6, (tr.fullPath as NSString).utf8String, -1, nil)
+                    sqlite3_bind_text(stmt, 6, (tr.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                     sqlite3_step(stmt)
                     sqlite3_reset(stmt)
                 }

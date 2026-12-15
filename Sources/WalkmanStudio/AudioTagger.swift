@@ -20,7 +20,8 @@ public final class AudioTagger: @unchecked Sendable {
         year: String?,
         genre: String?,
         coverArtData: Data?,
-        lyrics: String? = nil
+        lyrics: String? = nil,
+        albumArtist: String? = nil
     ) throws {
         let ext = fileURL.pathExtension.lowercased()
         if ext == "flac" {
@@ -33,7 +34,8 @@ public final class AudioTagger: @unchecked Sendable {
                 year: year,
                 genre: genre,
                 coverArtData: coverArtData,
-                lyrics: lyrics
+                lyrics: lyrics,
+                albumArtist: albumArtist
             )
         } else if ext == "mp3" {
             try writeMP3Metadata(
@@ -45,7 +47,8 @@ public final class AudioTagger: @unchecked Sendable {
                 year: year,
                 genre: genre,
                 coverArtData: coverArtData,
-                lyrics: lyrics
+                lyrics: lyrics,
+                albumArtist: albumArtist
             )
         } else if ext == "m4a" || ext == "m4b" || ext == "alac" || ext == "aac" || ext == "mp4" {
             try writeM4AMetadata(
@@ -57,7 +60,8 @@ public final class AudioTagger: @unchecked Sendable {
                 year: year,
                 genre: genre,
                 coverArtData: coverArtData,
-                lyrics: lyrics
+                lyrics: lyrics,
+                albumArtist: albumArtist
             )
         } else {
             throw NSError(domain: "WalkmanStudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported audio format for metadata tagging: .\(ext)"])
@@ -83,7 +87,8 @@ public final class AudioTagger: @unchecked Sendable {
         year: String?,
         genre: String?,
         coverArtData: Data?,
-        lyrics: String? = nil
+        lyrics: String? = nil,
+        albumArtist: String? = nil
     ) throws {
         // Snapshot existing file timestamps to preserve original "Date Added"
         let origAttr = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
@@ -141,7 +146,7 @@ public final class AudioTagger: @unchecked Sendable {
                                 if parts.count >= 2 {
                                     let k = parts[0].uppercased()
                                     let v = parts[1...].joined(separator: "=")
-                                    let standardKeys: Set<String> = ["TITLE", "ARTIST", "ALBUM", "TRACKNUMBER", "TRACK", "DATE", "YEAR", "GENRE", "LYRICS", "UNSYNCEDLYRICS"]
+                                    let standardKeys: Set<String> = ["TITLE", "ARTIST", "ALBUMARTIST", "ALBUM_ARTIST", "ALBUM", "TRACKNUMBER", "TRACK", "DATE", "YEAR", "GENRE", "LYRICS", "UNSYNCEDLYRICS"]
                                     if standardKeys.contains(k) {
                                         existingComments[k] = v
                                     } else {
@@ -183,6 +188,12 @@ public final class AudioTagger: @unchecked Sendable {
         let isArtistValid = rawCleanArtist != nil && !rawCleanArtist!.isEmpty && rawCleanArtist!.lowercased() != "unknown artist" && rawCleanArtist!.lowercased() != "unknown"
         let finArtist = isArtistValid ? rawCleanArtist : (existingArtist.map { WalkmanEngine.sanitizeWalkmanText($0, stripExplicitMarkers: false) })
         if let a = finArtist, !a.isEmpty { newComments.append(("ARTIST", a)) }
+
+        let rawCleanAlbumArtist = albumArtist.map { WalkmanEngine.sanitizeWalkmanText($0, stripExplicitMarkers: false) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingAlbumArtist = existingComments["ALBUMARTIST"] ?? existingComments["ALBUM_ARTIST"]
+        let isAlbumArtistValid = rawCleanAlbumArtist != nil && !rawCleanAlbumArtist!.isEmpty && rawCleanAlbumArtist!.lowercased() != "unknown artist" && rawCleanAlbumArtist!.lowercased() != "unknown"
+        let finAlbumArtist = isAlbumArtistValid ? rawCleanAlbumArtist : (existingAlbumArtist.map { WalkmanEngine.sanitizeWalkmanText($0, stripExplicitMarkers: false) })
+        if let aa = finAlbumArtist, !aa.isEmpty { newComments.append(("ALBUMARTIST", aa)) }
 
         let rawCleanAlbum = album.map { WalkmanEngine.sanitizeWalkmanText($0) }?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isAlbumValid = rawCleanAlbum != nil && !rawCleanAlbum!.isEmpty && rawCleanAlbum!.lowercased() != "unknown album" && rawCleanAlbum!.lowercased() != "unknown"
@@ -332,7 +343,8 @@ public final class AudioTagger: @unchecked Sendable {
         year: String?,
         genre: String?,
         coverArtData: Data?,
-        lyrics: String? = nil
+        lyrics: String? = nil,
+        albumArtist: String? = nil
     ) throws {
         // Snapshot existing file timestamps to preserve original "Date Added"
         let origAttr = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
@@ -426,6 +438,10 @@ public final class AudioTagger: @unchecked Sendable {
         let isArtistValid = rawCleanArtist != nil && !rawCleanArtist!.isEmpty && rawCleanArtist!.lowercased() != "unknown artist" && rawCleanArtist!.lowercased() != "unknown"
         let finArtist = isArtistValid ? rawCleanArtist : existingMeta.map { WalkmanEngine.sanitizeWalkmanText($0.artist, stripExplicitMarkers: false) }
 
+        let rawCleanAlbumArtist = albumArtist.map { WalkmanEngine.sanitizeWalkmanText($0, stripExplicitMarkers: false) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAlbumArtistValid = rawCleanAlbumArtist != nil && !rawCleanAlbumArtist!.isEmpty && rawCleanAlbumArtist!.lowercased() != "unknown artist" && rawCleanAlbumArtist!.lowercased() != "unknown"
+        let finAlbumArtist = isAlbumArtistValid ? rawCleanAlbumArtist : existingMeta.map { WalkmanEngine.sanitizeWalkmanText($0.albumArtist, stripExplicitMarkers: false) }
+
         let rawCleanAlbum = album.map { WalkmanEngine.sanitizeWalkmanText($0) }?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isAlbumValid = rawCleanAlbum != nil && !rawCleanAlbum!.isEmpty && rawCleanAlbum!.lowercased() != "unknown album" && rawCleanAlbum!.lowercased() != "unknown"
         let finAlbum = isAlbumValid ? rawCleanAlbum : existingMeta.map { WalkmanEngine.sanitizeWalkmanText($0.album) }
@@ -447,6 +463,9 @@ public final class AudioTagger: @unchecked Sendable {
         }
         if let a = finArtist, !a.isEmpty {
             framesData.append(makeID3v23TextFrame(id: "TPE1", text: a))
+        }
+        if let aa = finAlbumArtist, !aa.isEmpty {
+            framesData.append(makeID3v23TextFrame(id: "TPE2", text: aa))
         }
         if let al = finAlbum, !al.isEmpty {
             framesData.append(makeID3v23TextFrame(id: "TALB", text: al))
@@ -742,12 +761,18 @@ public final class AudioTagger: @unchecked Sendable {
         year: String?,
         genre: String?,
         coverArtData: Data?,
-        lyrics: String? = nil
+        lyrics: String? = nil,
+        albumArtist: String? = nil
     ) throws {
         let ffmpegPath = FileManager.default.fileExists(atPath: "/opt/homebrew/bin/ffmpeg") ? "/opt/homebrew/bin/ffmpeg" : "/usr/local/bin/ffmpeg"
         guard FileManager.default.fileExists(atPath: ffmpegPath) else {
             throw NSError(domain: "AudioTagger", code: 1, userInfo: [NSLocalizedDescriptionKey: "ffmpeg binary not found for M4A tagging"])
         }
+
+        // Snapshot existing file timestamps to preserve original "Date Added"
+        let origAttr = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let origCreation = origAttr?[.creationDate] as? Date
+        let origMod = origAttr?[.modificationDate] as? Date
 
         let tempOutputDir = fileURL.deletingLastPathComponent()
         let tempOutputFile = tempOutputDir.appendingPathComponent(".tmp_tag_\(UUID().uuidString).m4a")
@@ -760,15 +785,22 @@ public final class AudioTagger: @unchecked Sendable {
             try art.write(to: coverFile)
             tempCoverURL = coverFile
             args.append(contentsOf: ["-i", coverFile.path, "-map", "0:a", "-map", "1:v", "-c:a", "copy", "-c:v", "copy", "-disposition:v:0", "attached_pic"])
-        } else {
+        } else if coverArtData != nil {
+            // Explicit empty Data() requests artwork removal
             args.append(contentsOf: ["-map", "0:a", "-c:a", "copy"])
+        } else {
+            // Preserve existing embedded cover art stream (0:v?) when only updating text tags
+            args.append(contentsOf: ["-map", "0:a", "-map", "0:v?", "-c:a", "copy", "-c:v", "copy"])
         }
 
         if let t = title, !t.isEmpty {
             args.append(contentsOf: ["-metadata", "title=\(t)"])
         }
         if let a = artist, !a.isEmpty {
-            args.append(contentsOf: ["-metadata", "artist=\(a)", "-metadata", "album_artist=\(a)"])
+            args.append(contentsOf: ["-metadata", "artist=\(a)"])
+        }
+        if let aa = albumArtist?.trimmingCharacters(in: .whitespacesAndNewlines), !aa.isEmpty {
+            args.append(contentsOf: ["-metadata", "album_artist=\(aa)"])
         }
         if let alb = album, !alb.isEmpty {
             args.append(contentsOf: ["-metadata", "album=\(alb)"])
@@ -795,6 +827,8 @@ public final class AudioTagger: @unchecked Sendable {
         process.standardError = pipe
 
         try process.run()
+        // Drain stderr BEFORE waitUntilExit() to prevent 64KB macOS pipe buffer deadlock
+        let stderrData = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
         if let cURL = tempCoverURL {
@@ -803,13 +837,13 @@ public final class AudioTagger: @unchecked Sendable {
 
         if process.terminationStatus != 0 {
             try? FileManager.default.removeItem(at: tempOutputFile)
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let err = String(data: data, encoding: .utf8) ?? "Unknown FFmpeg error"
+            let err = String(data: stderrData, encoding: .utf8) ?? "Unknown FFmpeg error"
             throw NSError(domain: "AudioTagger", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Failed to write M4A metadata: \(err)"])
         }
 
         try? FileManager.default.removeItem(at: fileURL)
         try FileManager.default.moveItem(at: tempOutputFile, to: fileURL)
+        AudioTagger.restoreTimestamps(fileURL: fileURL, creationDate: origCreation, modificationDate: origMod)
     }
 
     // -----------------------------------------------------------------------
@@ -832,6 +866,7 @@ public final class AudioTagger: @unchecked Sendable {
             if let avMeta = readAVFoundationMetadata(fileURL: fileURL) {
                 if (m.title.isEmpty || m.title.lowercased() == "unknown") && !avMeta.title.isEmpty && avMeta.title.lowercased() != "unknown" { m.title = avMeta.title }
                 if (m.artist.isEmpty || m.artist.lowercased() == "unknown artist") && !avMeta.artist.isEmpty && avMeta.artist.lowercased() != "unknown artist" { m.artist = avMeta.artist }
+                if m.albumArtist.isEmpty && !avMeta.albumArtist.isEmpty { m.albumArtist = avMeta.albumArtist }
                 if (m.album.isEmpty || m.album.lowercased() == "unknown album") && !avMeta.album.isEmpty && avMeta.album.lowercased() != "unknown album" { m.album = avMeta.album }
                 if m.trackNumber.isEmpty && !avMeta.trackNumber.isEmpty { m.trackNumber = avMeta.trackNumber }
                 if m.year.isEmpty && !avMeta.year.isEmpty { m.year = avMeta.year }
@@ -847,6 +882,7 @@ public final class AudioTagger: @unchecked Sendable {
             if let ffMeta = readFFprobeMetadata(fileURL: fileURL) {
                 if (m.title.isEmpty || m.title.lowercased() == "unknown") && !ffMeta.title.isEmpty && ffMeta.title.lowercased() != "unknown" { m.title = ffMeta.title }
                 if (m.artist.isEmpty || m.artist.lowercased() == "unknown artist") && !ffMeta.artist.isEmpty && ffMeta.artist.lowercased() != "unknown artist" { m.artist = ffMeta.artist }
+                if m.albumArtist.isEmpty && !ffMeta.albumArtist.isEmpty { m.albumArtist = ffMeta.albumArtist }
                 if (m.album.isEmpty || m.album.lowercased() == "unknown album") && !ffMeta.album.isEmpty && ffMeta.album.lowercased() != "unknown album" { m.album = ffMeta.album }
                 if m.trackNumber.isEmpty && !ffMeta.trackNumber.isEmpty { m.trackNumber = ffMeta.trackNumber }
                 if m.year.isEmpty && !ffMeta.year.isEmpty { m.year = ffMeta.year }
@@ -867,6 +903,7 @@ public final class AudioTagger: @unchecked Sendable {
 
         m.title = WalkmanEngine.sanitizeWalkmanText(m.title)
         m.artist = WalkmanEngine.sanitizeWalkmanText(m.artist, stripExplicitMarkers: false)
+        m.albumArtist = WalkmanEngine.sanitizeWalkmanText(m.albumArtist, stripExplicitMarkers: false)
         m.album = WalkmanEngine.sanitizeWalkmanText(m.album)
 
         return m
@@ -919,7 +956,10 @@ public final class AudioTagger: @unchecked Sendable {
                             if res.title.isEmpty && (k.contains("title") || k.contains("tit2") || k == "©nam") {
                                 res.title = val
                             }
-                            if res.artist.isEmpty && (k.contains("artist") || k.contains("tpe1") || k.contains("tpe2") || k == "©art" || k == "aart") {
+                            if k == "aart" || k.contains("albumartist") || k.contains("album_artist") || k.contains("tpe2") {
+                                if res.albumArtist.isEmpty { res.albumArtist = val }
+                                if res.artist.isEmpty { res.artist = val }
+                            } else if res.artist.isEmpty && (k.contains("artist") || k.contains("tpe1") || k == "©art") {
                                 res.artist = val
                             }
                             if res.album.isEmpty && (k.contains("album") || k.contains("talb") || k == "©alb") {
@@ -980,6 +1020,7 @@ public final class AudioTagger: @unchecked Sendable {
 
         res.title = lowerTags["title"] ?? ""
         res.artist = lowerTags["artist"] ?? (lowerTags["album_artist"] ?? (lowerTags["albumartist"] ?? ""))
+        res.albumArtist = lowerTags["album_artist"] ?? (lowerTags["albumartist"] ?? "")
         res.album = lowerTags["album"] ?? ""
         res.trackNumber = lowerTags["track"] ?? (lowerTags["tracknumber"] ?? "")
         let rawDate = lowerTags["date"] ?? (lowerTags["year"] ?? "")
@@ -1055,8 +1096,13 @@ public final class AudioTagger: @unchecked Sendable {
                                         } else if !res.artist.contains(v) {
                                             res.artist += "; \(v)"
                                         }
-                                    } else if (k == "ALBUMARTIST" || k == "ALBUM_ARTIST") && res.artist.isEmpty {
-                                        res.artist = v
+                                    } else if k == "ALBUMARTIST" || k == "ALBUM_ARTIST" {
+                                        if res.albumArtist.isEmpty {
+                                            res.albumArtist = v
+                                        }
+                                        if res.artist.isEmpty {
+                                            res.artist = v
+                                        }
                                     } else if k == "ALBUM" {
                                         res.album = v
                                     } else if k == "TRACKNUMBER" || k == "TRACK" {
@@ -1149,7 +1195,10 @@ public final class AudioTagger: @unchecked Sendable {
                             if !val.isEmpty {
                                 if frameID == "TT2" { res.title = val }
                                 else if frameID == "TP1" { res.artist = val }
-                                else if frameID == "TP2" && res.artist.isEmpty { res.artist = val }
+                                else if frameID == "TP2" {
+                                    if res.albumArtist.isEmpty { res.albumArtist = val }
+                                    if res.artist.isEmpty { res.artist = val }
+                                }
                                 else if frameID == "TAL" { res.album = val }
                                 else if frameID == "TRK" { res.trackNumber = val }
                                 else if frameID == "TYE" && res.year.isEmpty { res.year = AudioTagger.extractYearString(val) }
@@ -1190,7 +1239,10 @@ public final class AudioTagger: @unchecked Sendable {
                             if !val.isEmpty {
                                 if frameID == "TIT2" || frameID == "TT2" { res.title = val }
                                 else if frameID == "TPE1" || frameID == "TP1" { res.artist = val }
-                                else if frameID == "TPE2" && res.artist.isEmpty { res.artist = val }
+                                else if frameID == "TPE2" {
+                                    if res.albumArtist.isEmpty { res.albumArtist = val }
+                                    if res.artist.isEmpty { res.artist = val }
+                                }
                                 else if frameID == "TALB" || frameID == "TAL" { res.album = val }
                                 else if frameID == "TRCK" || frameID == "TRK" { res.trackNumber = val }
                                 else if (frameID == "TYER" || frameID == "TYE" || frameID == "TDRC") && res.year.isEmpty {

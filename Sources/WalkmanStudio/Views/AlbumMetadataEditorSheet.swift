@@ -539,7 +539,8 @@ public struct AlbumMetadataEditorSheet: View {
                         trackNumber: finalTrackNum,
                         year: finalYear,
                         genre: finalGenre,
-                        coverArtData: artModified ? encodedArtwork : nil
+                        coverArtData: artModified ? encodedArtwork : nil,
+                        albumArtist: finalAlbumArtist.isEmpty ? nil : finalAlbumArtist
                     )
 
                     AudioTagger.shared.invalidateCaches(fileURL: trackURL)
@@ -560,6 +561,7 @@ public struct AlbumMetadataEditorSheet: View {
                         fullPath: row.track.fullPath,
                         title: finalTitle,
                         artist: finalArtist,
+                        albumArtist: finalAlbumArtist.isEmpty ? nil : finalAlbumArtist,
                         album: finalAlbumName,
                         trackNum: finalTrackNum,
                         year: finalYear,
@@ -570,6 +572,9 @@ public struct AlbumMetadataEditorSheet: View {
                     var updated = row.track
                     updated.title = finalTitle
                     updated.artist = finalArtist
+                    if !finalAlbumArtist.isEmpty {
+                        updated.albumArtist = finalAlbumArtist
+                    }
                     updated.album = finalAlbumName
                     updated.trackNum = finalTrackNum
                     updated.year = finalYear
