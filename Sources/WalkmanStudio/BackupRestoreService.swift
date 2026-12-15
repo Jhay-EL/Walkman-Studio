@@ -3,6 +3,7 @@ import CommonCrypto
 import CryptoKit
 import AppKit
 import Darwin
+import Combine
 
 // MARK: - Enums & Models
 
@@ -271,18 +272,218 @@ public struct RestoreResult: Sendable {
     public let destinationMount: String
 }
 
+// MARK: - Persistent Job Manager (survives tab switches)
+
+@MainActor
+public final class BackupRestoreJobManager: ObservableObject {
+    public static let shared = BackupRestoreJobManager()
+
+    // In-Flight Backup State
+    @Published public var isBackingUp: Bool = false
+    @Published public var backupProgress: BackupProgress? = nil
+    @Published public var backupSuccessURL: URL? = nil
+    @Published public var backupErrorMessage: String? = nil
+
+    // In-Flight Restore State
+    @Published public var isRestoring: Bool = false
+    @Published public var restoreProgress: BackupProgress? = nil
+    @Published public var restoreSuccessResult: RestoreResult? = nil
+    @Published public var restoreErrorMessage: String? = nil
+
+    // Manually browsed backups retained across rescans
+    @Published public var manualBackups: [DiscoveredBackup] = []
+
+    private var activeTask: Task<Void, Never>? = nil
+
+    private init() {}
+
+    public var isBusy: Bool { isBackingUp || isRestoring }
+
+    public func startBackup(
+        sourceDrive: WalkmanDrive,
+        destination: BackupDestination,
+        scope: BackupScopeConfig,
+        allTracks: [Track],
+        deviceInfo: WalkmanDeviceInfo?,
+        isEncrypted: Bool,
+        passphrase: String?,
+        onSuccess: @escaping (URL) -> Void
+    ) {
+        guard !isBusy else { return }
+        backupErrorMessage = nil
+        backupSuccessURL = nil
+        backupProgress = BackupProgress(phase: .analyzing, currentItemName: "Preparing backup...")
+        isBackingUp = true
+
+        activeTask = Task.detached(priority: .userInitiated) {
+            do {
+                let savedURL = try await BackupRestoreService.shared.performBackup(
+                    sourceDrive: sourceDrive,
+                    destination: destination,
+                    scope: scope,
+                    allTracks: allTracks,
+                    deviceInfo: deviceInfo,
+                    isEncrypted: isEncrypted,
+                    passphrase: passphrase
+                ) { prog in
+                    Task { @MainActor in
+                        BackupRestoreJobManager.shared.backupProgress = prog
+                    }
+                }
+
+                await MainActor.run {
+                    self.isBackingUp = false
+                    self.backupProgress = nil
+                    self.backupSuccessURL = savedURL
+                    self.activeTask = nil
+                    onSuccess(savedURL)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isBackingUp = false
+                    self.backupProgress = nil
+                    self.activeTask = nil
+                    let nsErr = error as NSError
+                    if nsErr.code != -999 && !nsErr.localizedDescription.lowercased().contains("cancelled") {
+                        self.backupErrorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    public func startRestore(
+        backupURL: URL,
+        targetDrive: WalkmanDrive,
+        passphrase: String?,
+        onSuccess: @escaping (RestoreResult) -> Void
+    ) {
+        guard !isBusy else { return }
+        restoreErrorMessage = nil
+        restoreSuccessResult = nil
+        restoreProgress = BackupProgress(phase: .preparing, currentItemName: "Preparing restore...")
+        isRestoring = true
+
+        activeTask = Task.detached(priority: .userInitiated) {
+            do {
+                let result = try await BackupRestoreService.shared.performRestore(
+                    backupURL: backupURL,
+                    targetDrive: targetDrive,
+                    passphrase: passphrase
+                ) { prog in
+                    Task { @MainActor in
+                        BackupRestoreJobManager.shared.restoreProgress = prog
+                    }
+                }
+
+                await MainActor.run {
+                    self.isRestoring = false
+                    self.restoreProgress = nil
+                    self.restoreSuccessResult = result
+                    self.activeTask = nil
+                    onSuccess(result)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isRestoring = false
+                    self.restoreProgress = nil
+                    self.activeTask = nil
+                    let nsErr = error as NSError
+                    if nsErr.code != -999 && !nsErr.localizedDescription.lowercased().contains("cancelled") {
+                        self.restoreErrorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    public func cancelCurrentOperation() {
+        BackupRestoreService.shared.cancel()
+    }
+}
+
 // MARK: - BackupRestoreService
 
 public final class BackupRestoreService: @unchecked Sendable {
     public static let shared = BackupRestoreService()
 
     private let magicEncryptedHeader = "WKMENC01"
-    private var isCancelled = false
+    private let cancelLock = NSLock()
+    private var _isCancelled = false
 
     private init() {}
 
+    private var isOperationCancelled: Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return _isCancelled
+    }
+
+    private func resetCancellation() {
+        cancelLock.lock()
+        _isCancelled = false
+        cancelLock.unlock()
+    }
+
     public func cancel() {
-        isCancelled = true
+        cancelLock.lock()
+        _isCancelled = true
+        cancelLock.unlock()
+    }
+
+    // MARK: - Safe I/O & Path Helpers
+
+    private func writeAll(_ data: Data, to handle: FileHandle) throws {
+        try handle.write(contentsOf: data)
+    }
+
+    private func readExact(_ count: Int, from handle: FileHandle) throws -> Data {
+        guard count >= 0 else {
+            throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Corrupted backup archive (negative length)."])
+        }
+        if count == 0 { return Data() }
+
+        var buffer = Data()
+        buffer.reserveCapacity(min(count, 4_194_304))
+        var remaining = count
+        while remaining > 0 {
+            guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else {
+                throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unexpected end of backup archive. The file may be truncated or corrupted."])
+            }
+            buffer.append(chunk)
+            remaining -= chunk.count
+        }
+        return buffer
+    }
+
+    private func relativePath(of fileURL: URL, under rootURL: URL) -> String? {
+        let stdRoot = rootURL.standardizedFileURL.path
+        let stdFile = fileURL.standardizedFileURL.path
+        let prefix = stdRoot.hasSuffix("/") ? stdRoot : stdRoot + "/"
+        if stdFile.hasPrefix(prefix) {
+            return String(stdFile.dropFirst(prefix.count))
+        }
+        let resRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let resFile = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let resPrefix = resRoot.hasSuffix("/") ? resRoot : resRoot + "/"
+        if resFile.hasPrefix(resPrefix) {
+            return String(resFile.dropFirst(resPrefix.count))
+        }
+        return nil
+    }
+
+    private func safeTargetURL(relativePath: String, under targetMountURL: URL) throws -> URL {
+        let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty, !relativePath.hasPrefix("/") else {
+            throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid file path in backup manifest: \(relativePath)"])
+        }
+        let stdMount = targetMountURL.standardizedFileURL.path
+        let mountPrefix = stdMount.hasSuffix("/") ? stdMount : stdMount + "/"
+        let candidate = targetMountURL.appendingPathComponent(trimmed).standardizedFileURL
+        guard candidate.path.hasPrefix(mountPrefix) else {
+            throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Blocked unsafe path outside target Walkman drive: \(relativePath)"])
+        }
+        return candidate
     }
 
     // MARK: - Destination Detection (Local & External Only)
@@ -444,7 +645,7 @@ public final class BackupRestoreService: @unchecked Sendable {
             trackSizeLookup[tr.fullPath] = tr.sizeBytes
         }
 
-        func addFileIfValid(url: URL, relativePath: String, fallbackSize: Int64? = nil) {
+        func addFileIfValid(url: URL, relativePath: String? = nil, fallbackSize: Int64? = nil) {
             let lower = url.lastPathComponent.lowercased()
             if lower == ".ds_store" || lower.hasPrefix("._") || lower.hasPrefix(".spotlight") || lower.hasPrefix(".trashes") {
                 return
@@ -452,17 +653,33 @@ public final class BackupRestoreService: @unchecked Sendable {
             if lower == "devicon.fil" || lower == "default-capability.xml" || lower.contains("system volume information") {
                 return
             }
-            let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if seenRelativePaths.contains(cleanRel) { return }
+
+            // Strictly skip directories and non-regular files
+            let rv = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+            if rv?.isDirectory == true || rv?.isRegularFile == false {
+                return
+            }
+            if rv?.isRegularFile == nil {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                    return
+                }
+            }
+
+            guard let resolvedRel = relativePath ?? self.relativePath(of: url, under: mountURL) else {
+                return
+            }
+            let cleanRel = resolvedRel.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !cleanRel.isEmpty, !seenRelativePaths.contains(cleanRel) else { return }
 
             let size: Int64
-            if let fb = fallbackSize, fb > 0 {
+            if let fb = fallbackSize, fb >= 0 {
                 size = fb
-            } else if let cached = trackSizeLookup[url.path], cached > 0 {
+            } else if let cached = trackSizeLookup[url.path], cached >= 0 {
                 size = cached
-            } else if let res = try? url.resourceValues(forKeys: [.fileSizeKey]), let fSize = res.fileSize, fSize > 0 {
+            } else if let fSize = rv?.fileSize, fSize >= 0 {
                 size = Int64(fSize)
-            } else if let attrs = try? fm.attributesOfItem(atPath: url.path), let fSize = attrs[.size] as? Int64, fSize > 0 {
+            } else if let attrs = try? fm.attributesOfItem(atPath: url.path), let fSize = attrs[.size] as? Int64, fSize >= 0 {
                 size = fSize
             } else {
                 return
@@ -472,47 +689,65 @@ public final class BackupRestoreService: @unchecked Sendable {
             items.append((url, cleanRel, size))
         }
 
+        func addCompanionArtAndLyrics(for trackURL: URL, includeFolderArt: Bool) {
+            let lrcURL = trackURL.deletingPathExtension().appendingPathExtension("lrc")
+            if fm.fileExists(atPath: lrcURL.path) {
+                addFileIfValid(url: lrcURL)
+            }
+            if includeFolderArt {
+                let dir = trackURL.deletingLastPathComponent()
+                for artName in ["cover.jpg", "folder.jpg"] {
+                    let artURL = dir.appendingPathComponent(artName)
+                    if fm.fileExists(atPath: artURL.path) {
+                        addFileIfValid(url: artURL)
+                    }
+                }
+            }
+        }
+
         switch scope.type {
         case .full:
-            // Walk both /MUSIC and /LEARNING
+            // Walk both /MUSIC and /LEARNING (regular files only)
             let rootDirs = [musicURL, learningURL]
             for root in rootDirs {
                 guard fm.fileExists(atPath: root.path),
-                      let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+                      let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) else {
                     continue
                 }
                 while let fileURL = enumerator.nextObject() as? URL {
-                    let rel = fileURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                    addFileIfValid(url: fileURL, relativePath: rel)
+                    let rv = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                    guard rv?.isRegularFile == true else { continue }
+                    addFileIfValid(url: fileURL)
                 }
             }
 
         case .playlists:
-            // Find all .m3u8 playlists, their referenced songs, lyrics, and folder artwork
+            // Recursively find all .m3u8/.m3u playlists, their referenced songs, lyrics, and folder artwork
             var playlistURLs: [URL] = []
+            var seenPlaylistPaths = Set<String>()
             var searchDirs = [musicURL, learningURL]
-            let playlistsDir = musicURL.appendingPathComponent("PLAYLISTS")
-            if fm.fileExists(atPath: playlistsDir.path) {
-                searchDirs.append(playlistsDir)
-            }
             let rootPlaylistsDir = mountURL.appendingPathComponent("PLAYLISTS")
             if fm.fileExists(atPath: rootPlaylistsDir.path) {
                 searchDirs.append(rootPlaylistsDir)
             }
 
             for dir in searchDirs {
-                if let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                    for f in contents where f.pathExtension.lowercased() == "m3u8" || f.pathExtension.lowercased() == "m3u" {
-                        if !playlistURLs.contains(f) {
-                            playlistURLs.append(f)
-                        }
+                guard fm.fileExists(atPath: dir.path),
+                      let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+                    continue
+                }
+                while let f = enumerator.nextObject() as? URL {
+                    let rv = try? f.resourceValues(forKeys: [.isRegularFileKey])
+                    guard rv?.isRegularFile == true else { continue }
+                    let ext = f.pathExtension.lowercased()
+                    if (ext == "m3u8" || ext == "m3u"), seenPlaylistPaths.insert(f.standardizedFileURL.path).inserted {
+                        playlistURLs.append(f)
                     }
                 }
             }
 
             for pURL in playlistURLs {
-                let pRel = pURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                addFileIfValid(url: pURL, relativePath: pRel)
+                addFileIfValid(url: pURL)
 
                 let referenced = WalkmanEngine.shared.readPlaylist(at: pURL)
                 let parentDir = pURL.deletingLastPathComponent()
@@ -528,60 +763,40 @@ public final class BackupRestoreService: @unchecked Sendable {
                     }
 
                     if fm.fileExists(atPath: trackURL.path) {
-                        let fullRel = trackURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                        addFileIfValid(url: trackURL, relativePath: fullRel)
-
-                        // Check companion .lrc
-                        let lrcURL = trackURL.deletingPathExtension().appendingPathExtension("lrc")
-                        if fm.fileExists(atPath: lrcURL.path) {
-                            let lrcRel = lrcURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                            addFileIfValid(url: lrcURL, relativePath: lrcRel)
-                        }
-
-                        // Check folder cover.jpg or folder.jpg
-                        let folderArt = trackURL.deletingLastPathComponent().appendingPathComponent("cover.jpg")
-                        if fm.fileExists(atPath: folderArt.path) {
-                            let artRel = folderArt.path.replacingOccurrences(of: mountURL.path, with: "")
-                            addFileIfValid(url: folderArt, relativePath: artRel)
-                        }
+                        addFileIfValid(url: trackURL)
+                        addCompanionArtAndLyrics(for: trackURL, includeFolderArt: true)
                     }
                 }
             }
 
         case .learning:
-            // Walk exclusively /LEARNING
+            // Walk exclusively /LEARNING (regular files only)
             if fm.fileExists(atPath: learningURL.path),
-               let enumerator = fm.enumerator(at: learningURL, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+               let enumerator = fm.enumerator(at: learningURL, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
                 while let fileURL = enumerator.nextObject() as? URL {
-                    let rel = fileURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                    addFileIfValid(url: fileURL, relativePath: rel)
+                    let rv = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                    guard rv?.isRegularFile == true else { continue }
+                    addFileIfValid(url: fileURL)
                 }
             }
 
         case .albums:
-            // Match tracks whose album key matches selectedAlbumKeys
-            let matchingTracks = allTracks.filter { tr in
-                let key = "\(tr.album.lowercased())|\(tr.artist.lowercased())"
-                return scope.selectedAlbumKeys.contains(key) || scope.selectedAlbumKeys.contains(tr.album.lowercased())
+            // Group tracks using the exact same AlbumItem builder used by BackupAlbumPickerSheet
+            let builtAlbums = AlbumsView.buildAlbums(from: allTracks)
+            var matchingTracks: [Track] = []
+            var seenTrackPaths = Set<String>()
+
+            for alb in builtAlbums where scope.selectedAlbumKeys.contains(alb.id) || scope.selectedAlbumKeys.contains(alb.name.lowercased()) {
+                for tr in alb.tracks where seenTrackPaths.insert(tr.fullPath).inserted {
+                    matchingTracks.append(tr)
+                }
             }
 
             for tr in matchingTracks {
                 let trackURL = URL(fileURLWithPath: tr.fullPath)
                 if fm.fileExists(atPath: trackURL.path) {
-                    let rel = trackURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                    addFileIfValid(url: trackURL, relativePath: rel)
-
-                    let lrcURL = trackURL.deletingPathExtension().appendingPathExtension("lrc")
-                    if fm.fileExists(atPath: lrcURL.path) {
-                        let lrcRel = lrcURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                        addFileIfValid(url: lrcURL, relativePath: lrcRel)
-                    }
-
-                    let folderArt = trackURL.deletingLastPathComponent().appendingPathComponent("cover.jpg")
-                    if fm.fileExists(atPath: folderArt.path) {
-                        let artRel = folderArt.path.replacingOccurrences(of: mountURL.path, with: "")
-                        addFileIfValid(url: folderArt, relativePath: artRel)
-                    }
+                    addFileIfValid(url: trackURL, fallbackSize: tr.sizeBytes)
+                    addCompanionArtAndLyrics(for: trackURL, includeFolderArt: true)
                 }
             }
 
@@ -589,14 +804,8 @@ public final class BackupRestoreService: @unchecked Sendable {
             for fullPath in scope.selectedTrackPaths {
                 let trackURL = URL(fileURLWithPath: fullPath)
                 if fm.fileExists(atPath: trackURL.path) {
-                    let rel = trackURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                    addFileIfValid(url: trackURL, relativePath: rel)
-
-                    let lrcURL = trackURL.deletingPathExtension().appendingPathExtension("lrc")
-                    if fm.fileExists(atPath: lrcURL.path) {
-                        let lrcRel = lrcURL.path.replacingOccurrences(of: mountURL.path, with: "")
-                        addFileIfValid(url: lrcURL, relativePath: lrcRel)
-                    }
+                    addFileIfValid(url: trackURL)
+                    addCompanionArtAndLyrics(for: trackURL, includeFolderArt: false)
                 }
             }
         }
@@ -616,7 +825,7 @@ public final class BackupRestoreService: @unchecked Sendable {
         passphrase: String?,
         onProgress: @escaping (BackupProgress) -> Void
     ) async throws -> URL {
-        isCancelled = false
+        resetCancellation()
         let fm = FileManager.default
 
         // 1. Ensure destination directory exists
@@ -632,6 +841,15 @@ public final class BackupRestoreService: @unchecked Sendable {
 
         let totalBytes = files.reduce(0) { $0 + $1.sizeBytes }
         let totalCount = files.count
+
+        // 2b. Verify destination has sufficient free space before starting
+        let estimatedOverhead: Int64 = isEncrypted ? (Int64(totalCount) * 64 + 131_072) : 131_072
+        let requiredBytes = totalBytes + estimatedOverhead
+        if let destFreeBytes = getFreeSpace(for: destination.url), destFreeBytes < requiredBytes {
+            let reqMB = Double(requiredBytes) / 1_048_576.0
+            let freeMB = Double(destFreeBytes) / 1_048_576.0
+            throw NSError(domain: "BackupRestore", code: 507, userInfo: [NSLocalizedDescriptionKey: "Insufficient free space on \(destination.name). Requires \(String(format: "%.1f MB", reqMB)), available \(String(format: "%.1f MB", freeMB))."])
+        }
 
         // 3. Format timestamp and base name
         let formatter = DateFormatter()
@@ -666,7 +884,7 @@ public final class BackupRestoreService: @unchecked Sendable {
 
         if isEncrypted {
             // MARK: Encrypted Stream Archive (.walkmanbackup.enc)
-            guard let pass = passphrase, !pass.isEmpty else {
+            guard let pass = passphrase, !pass.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NSError(domain: "BackupRestore", code: 401, userInfo: [NSLocalizedDescriptionKey: "Passphrase is required for encrypted backups."])
             }
 
@@ -676,84 +894,94 @@ public final class BackupRestoreService: @unchecked Sendable {
                 throw NSError(domain: "BackupRestore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Cryptographic key derivation failed."])
             }
 
-            fm.createFile(atPath: targetURL.path, contents: nil)
-            guard let handle = try? FileHandle(forWritingTo: targetURL) else {
+            guard fm.createFile(atPath: targetURL.path, contents: nil),
+                  let handle = try? FileHandle(forWritingTo: targetURL) else {
                 throw NSError(domain: "BackupRestore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Could not open target backup container for writing."])
             }
 
-            defer { try? handle.close() }
+            do {
+                // Write Magic WKMENC01
+                try writeAll(magicEncryptedHeader.data(using: .utf8)!, to: handle)
+                // Write Salt (16 bytes)
+                try writeAll(salt, to: handle)
 
-            // Write Magic WKMENC01
-            handle.write(magicEncryptedHeader.data(using: .utf8)!)
-            // Write Salt (16 bytes)
-            handle.write(salt)
+                // Write Public Preview Summary (JSON)
+                let summaryDict: [String: Any] = [
+                    "deviceName": manifest.deviceName,
+                    "deviceModel": manifest.deviceModel,
+                    "scopeType": manifest.scopeType.rawValue,
+                    "scopeSummary": manifest.scopeSummary,
+                    "createdAt": ISO8601DateFormatter().string(from: manifest.createdAt),
+                    "totalFiles": manifest.totalFiles,
+                    "totalBytes": manifest.totalBytes
+                ]
+                let summaryData = (try? JSONSerialization.data(withJSONObject: summaryDict, options: [])) ?? Data()
+                var sumLen = UInt32(summaryData.count).bigEndian
+                try writeAll(Data(bytes: &sumLen, count: 4), to: handle)
+                try writeAll(summaryData, to: handle)
 
-            // Write Public Preview Summary (JSON)
-            let summaryDict: [String: Any] = [
-                "deviceName": manifest.deviceName,
-                "deviceModel": manifest.deviceModel,
-                "scopeSummary": manifest.scopeSummary,
-                "createdAt": ISO8601DateFormatter().string(from: manifest.createdAt),
-                "totalFiles": manifest.totalFiles,
-                "totalBytes": manifest.totalBytes
-            ]
-            let summaryData = (try? JSONSerialization.data(withJSONObject: summaryDict, options: [])) ?? Data()
-            var sumLen = UInt32(summaryData.count).bigEndian
-            handle.write(Data(bytes: &sumLen, count: 4))
-            handle.write(summaryData)
-
-            // Write Encrypted Manifest
-            let manifestData = try JSONEncoder().encode(manifest)
-            let sealedManifest = try AES.GCM.seal(manifestData, using: key).combined!
-            var manLen = UInt32(sealedManifest.count).bigEndian
-            handle.write(Data(bytes: &manLen, count: 4))
-            handle.write(sealedManifest)
-
-            // Write Total Files count
-            var countBig = UInt32(totalCount).bigEndian
-            handle.write(Data(bytes: &countBig, count: 4))
-
-            // Stream and encrypt each file with throttled progress reporting
-            var bytesDone: Int64 = 0
-            var lastProgressTime: CFAbsoluteTime = 0
-
-            for (idx, item) in files.enumerated() {
-                if isCancelled {
-                    try? handle.close()
-                    try? fm.removeItem(at: targetURL)
-                    throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Backup cancelled by user."])
+                // Write Encrypted Manifest
+                let manifestData = try JSONEncoder().encode(manifest)
+                guard let sealedManifest = try AES.GCM.seal(manifestData, using: key).combined else {
+                    throw NSError(domain: "BackupRestore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to seal encrypted backup manifest."])
                 }
+                var manLen = UInt32(sealedManifest.count).bigEndian
+                try writeAll(Data(bytes: &manLen, count: 4), to: handle)
+                try writeAll(sealedManifest, to: handle)
 
-                let now = CFAbsoluteTimeGetCurrent()
-                if now - lastProgressTime >= 0.08 || idx == 0 || idx == totalCount - 1 {
-                    lastProgressTime = now
-                    onProgress(BackupProgress(
-                        phase: .encrypting,
-                        currentItemName: item.sourceURL.lastPathComponent,
-                        itemsProcessed: idx,
-                        totalItems: totalCount,
-                        bytesProcessed: bytesDone,
-                        totalBytes: totalBytes
-                    ))
-                }
+                // Write Total Files count
+                var countBig = UInt32(totalCount).bigEndian
+                try writeAll(Data(bytes: &countBig, count: 4), to: handle)
 
-                try autoreleasepool {
-                    // Sequential direct stream read (avoids 4KB page fault penalties over USB 2.0 FAT32)
-                    let fileData: Data
-                    if let readHandle = try? FileHandle(forReadingFrom: item.sourceURL) {
-                        fileData = readHandle.readDataToEndOfFile()
-                        try? readHandle.close()
-                    } else {
-                        fileData = try Data(contentsOf: item.sourceURL)
+                // Stream and encrypt each file with throttled progress reporting
+                var bytesDone: Int64 = 0
+                var lastProgressTime: CFAbsoluteTime = 0
+
+                for (idx, item) in files.enumerated() {
+                    if isOperationCancelled {
+                        throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Backup cancelled by user."])
                     }
 
-                    let sealedFile = try AES.GCM.seal(fileData, using: key).combined!
-                    var dLen = UInt64(sealedFile.count).bigEndian
-                    handle.write(Data(bytes: &dLen, count: 8))
-                    handle.write(sealedFile)
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if now - lastProgressTime >= 0.08 || idx == 0 || idx == totalCount - 1 {
+                        lastProgressTime = now
+                        onProgress(BackupProgress(
+                            phase: .encrypting,
+                            currentItemName: item.sourceURL.lastPathComponent,
+                            itemsProcessed: idx,
+                            totalItems: totalCount,
+                            bytesProcessed: bytesDone,
+                            totalBytes: totalBytes
+                        ))
+                    }
+
+                    try autoreleasepool {
+                        // Sequential direct stream read using throwing FileHandle API
+                        let fileData: Data
+                        if let readHandle = try? FileHandle(forReadingFrom: item.sourceURL) {
+                            defer { try? readHandle.close() }
+                            fileData = try readHandle.readToEnd() ?? Data()
+                        } else {
+                            fileData = try Data(contentsOf: item.sourceURL)
+                        }
+
+                        guard let sealedFile = try AES.GCM.seal(fileData, using: key).combined else {
+                            throw NSError(domain: "BackupRestore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to encrypt \(item.sourceURL.lastPathComponent)."])
+                        }
+                        var dLen = UInt64(sealedFile.count).bigEndian
+                        try writeAll(Data(bytes: &dLen, count: 8), to: handle)
+                        try writeAll(sealedFile, to: handle)
+                    }
+
+                    bytesDone += item.sizeBytes
                 }
 
-                bytesDone += item.sizeBytes
+                try handle.synchronize()
+                try handle.close()
+            } catch {
+                try? handle.close()
+                try? fm.removeItem(at: targetURL)
+                throw error
             }
 
             onProgress(BackupProgress(
@@ -772,62 +1000,65 @@ public final class BackupRestoreService: @unchecked Sendable {
             let bundleURL = destination.url.appendingPathComponent("\(basePackageName).walkmanbackup")
             try fm.createDirectory(at: bundleURL, withIntermediateDirectories: true)
 
-            // Write manifest.json
-            let manifestURL = bundleURL.appendingPathComponent("manifest.json")
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let manifestData = try encoder.encode(manifest)
-            try manifestData.write(to: manifestURL)
+            do {
+                // Write manifest.json
+                let manifestURL = bundleURL.appendingPathComponent("manifest.json")
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let manifestData = try encoder.encode(manifest)
+                try manifestData.write(to: manifestURL)
 
-            // Copy each file into mirrored relative structure with kernel-level copyfile and directory caching
-            var bytesDone: Int64 = 0
-            var createdDirs = Set<String>()
-            var lastProgressTime: CFAbsoluteTime = 0
+                // Copy each file into mirrored relative structure with kernel-level copyfile and directory caching
+                var bytesDone: Int64 = 0
+                var createdDirs = Set<String>()
+                var lastProgressTime: CFAbsoluteTime = 0
 
-            for (idx, item) in files.enumerated() {
-                if isCancelled {
-                    try? fm.removeItem(at: bundleURL)
-                    throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Backup cancelled by user."])
-                }
-
-                let now = CFAbsoluteTimeGetCurrent()
-                if now - lastProgressTime >= 0.08 || idx == 0 || idx == totalCount - 1 {
-                    lastProgressTime = now
-                    onProgress(BackupProgress(
-                        phase: .copying,
-                        currentItemName: item.sourceURL.lastPathComponent,
-                        itemsProcessed: idx,
-                        totalItems: totalCount,
-                        bytesProcessed: bytesDone,
-                        totalBytes: totalBytes
-                    ))
-                }
-
-                let targetFileURL = bundleURL.appendingPathComponent(item.relativePath)
-                let parentDir = targetFileURL.deletingLastPathComponent()
-                let parentDirPath = parentDir.path
-
-                // Ensure parent directory exists (cached to avoid redundant disk stats)
-                if !createdDirs.contains(parentDirPath) {
-                    if !fm.fileExists(atPath: parentDirPath) {
-                        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                for (idx, item) in files.enumerated() {
+                    if isOperationCancelled {
+                        throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Backup cancelled by user."])
                     }
-                    createdDirs.insert(parentDirPath)
-                }
 
-                // Fast kernel-level copy via copyfile(3)
-                // Uses optimized 1MB-4MB kernel buffers and APFS cloning where supported
-                let srcPath = item.sourceURL.path
-                let dstPath = targetFileURL.path
-                let status = copyfile(srcPath, dstPath, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_UNLINK))
-                if status != 0 {
-                    if fm.fileExists(atPath: dstPath) {
-                        try? fm.removeItem(at: targetFileURL)
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if now - lastProgressTime >= 0.08 || idx == 0 || idx == totalCount - 1 {
+                        lastProgressTime = now
+                        onProgress(BackupProgress(
+                            phase: .copying,
+                            currentItemName: item.sourceURL.lastPathComponent,
+                            itemsProcessed: idx,
+                            totalItems: totalCount,
+                            bytesProcessed: bytesDone,
+                            totalBytes: totalBytes
+                        ))
                     }
-                    try fm.copyItem(at: item.sourceURL, to: targetFileURL)
-                }
 
-                bytesDone += item.sizeBytes
+                    let targetFileURL = try safeTargetURL(relativePath: item.relativePath, under: bundleURL)
+                    let parentDir = targetFileURL.deletingLastPathComponent()
+                    let parentDirPath = parentDir.path
+
+                    // Ensure parent directory exists (cached to avoid redundant disk stats)
+                    if !createdDirs.contains(parentDirPath) {
+                        if !fm.fileExists(atPath: parentDirPath) {
+                            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                        }
+                        createdDirs.insert(parentDirPath)
+                    }
+
+                    // Fast kernel-level copy via copyfile(3)
+                    let srcPath = item.sourceURL.path
+                    let dstPath = targetFileURL.path
+                    let status = copyfile(srcPath, dstPath, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_UNLINK))
+                    if status != 0 {
+                        if fm.fileExists(atPath: dstPath) {
+                            try? fm.removeItem(at: targetFileURL)
+                        }
+                        try fm.copyItem(at: item.sourceURL, to: targetFileURL)
+                    }
+
+                    bytesDone += item.sizeBytes
+                }
+            } catch {
+                try? fm.removeItem(at: bundleURL)
+                throw error
             }
 
             onProgress(BackupProgress(
@@ -843,10 +1074,102 @@ public final class BackupRestoreService: @unchecked Sendable {
         }
     }
 
-    // MARK: - Discover Existing Backups
+    // MARK: - Inspect & Discover Existing Backups
+
+    public func inspectBackup(at fileURL: URL, destinationType: BackupDestinationType) -> DiscoveredBackup? {
+        let fm = FileManager.default
+        let name = fileURL.lastPathComponent
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir) else { return nil }
+
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let modDate = attrs?[.modificationDate] as? Date ?? Date()
+
+        if isDir.boolValue && name.hasSuffix(".walkmanbackup") {
+            let manifestURL = fileURL.appendingPathComponent("manifest.json")
+            guard fm.fileExists(atPath: manifestURL.path),
+                  let data = try? Data(contentsOf: manifestURL),
+                  let parsed = try? JSONDecoder().decode(BackupManifest.self, from: data) else {
+                return nil
+            }
+            return DiscoveredBackup(
+                url: fileURL,
+                filename: name,
+                destinationType: destinationType,
+                isEncrypted: false,
+                dateModified: parsed.createdAt,
+                sizeBytes: parsed.totalBytes,
+                manifest: parsed
+            )
+        } else if !isDir.boolValue && name.hasSuffix(".walkmanbackup.enc") {
+            let size = attrs?[.size] as? Int64 ?? 0
+            var manifestPreview: BackupManifest? = nil
+            var hasValidMagic = false
+
+            if let handle = try? FileHandle(forReadingFrom: fileURL) {
+                defer { try? handle.close() }
+                if let magicData = try? readExact(8, from: handle),
+                   let magic = String(data: magicData, encoding: .utf8),
+                   magic == magicEncryptedHeader {
+                    hasValidMagic = true
+                    _ = try? readExact(16, from: handle) // salt
+                    if let sumLenData = try? readExact(4, from: handle) {
+                        let sumLen = Int(sumLenData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+                        if sumLen > 0 && sumLen < 1_048_576,
+                           let sumData = try? readExact(sumLen, from: handle),
+                           let json = try? JSONSerialization.jsonObject(with: sumData) as? [String: Any] {
+                            let devName = json["deviceName"] as? String ?? "Sony Walkman"
+                            let devModel = json["deviceModel"] as? String ?? "Walkman"
+                            let summary = json["scopeSummary"] as? String ?? "Encrypted Backup"
+                            let count = json["totalFiles"] as? Int ?? 0
+                            let bBytes = (json["totalBytes"] as? NSNumber)?.int64Value ?? size
+                            let createdDate: Date
+                            if let iso = json["createdAt"] as? String,
+                               let parsedDate = ISO8601DateFormatter().date(from: iso) {
+                                createdDate = parsedDate
+                            } else {
+                                createdDate = modDate
+                            }
+                            let scopeType = (json["scopeType"] as? String).flatMap(BackupScopeType.init(rawValue:)) ?? .full
+
+                            manifestPreview = BackupManifest(
+                                createdAt: createdDate,
+                                deviceName: devName,
+                                deviceModel: devModel,
+                                sourceDriveMount: "",
+                                sourceDriveName: devName,
+                                sourceDriveType: "internal",
+                                scopeType: scopeType,
+                                scopeSummary: summary,
+                                isEncrypted: true,
+                                totalFiles: count,
+                                totalBytes: bBytes,
+                                files: []
+                            )
+                        }
+                    }
+                }
+            }
+
+            guard hasValidMagic else { return nil }
+
+            return DiscoveredBackup(
+                url: fileURL,
+                filename: name,
+                destinationType: destinationType,
+                isEncrypted: true,
+                dateModified: manifestPreview?.createdAt ?? modDate,
+                sizeBytes: size,
+                manifest: manifestPreview
+            )
+        }
+
+        return nil
+    }
 
     public func discoverBackups(in destinations: [BackupDestination]) -> [DiscoveredBackup] {
         var results: [DiscoveredBackup] = []
+        var seenPaths = Set<String>()
         let fm = FileManager.default
 
         for dest in destinations where dest.isAvailable {
@@ -855,83 +1178,11 @@ public final class BackupRestoreService: @unchecked Sendable {
             }
 
             for fileURL in contents {
-                let name = fileURL.lastPathComponent
-                if name.hasSuffix(".walkmanbackup") {
-                    // Unencrypted package
-                    let manifestURL = fileURL.appendingPathComponent("manifest.json")
-                    var manifest: BackupManifest? = nil
-                    if let data = try? Data(contentsOf: manifestURL),
-                       let parsed = try? JSONDecoder().decode(BackupManifest.self, from: data) {
-                        manifest = parsed
-                    }
-                    let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
-                    let modDate = attrs?[.modificationDate] as? Date ?? Date()
-                    let size = manifest?.totalBytes ?? (attrs?[.size] as? Int64 ?? 0)
-
-                    results.append(DiscoveredBackup(
-                        url: fileURL,
-                        filename: name,
-                        destinationType: dest.type,
-                        isEncrypted: false,
-                        dateModified: modDate,
-                        sizeBytes: size,
-                        manifest: manifest
-                    ))
-
-                } else if name.hasSuffix(".walkmanbackup.enc") {
-                    // Encrypted container
-                    let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
-                    let modDate = attrs?[.modificationDate] as? Date ?? Date()
-                    let size = attrs?[.size] as? Int64 ?? 0
-
-                    // Attempt to parse public summary header
-                    var manifestPreview: BackupManifest? = nil
-                    if let handle = try? FileHandle(forReadingFrom: fileURL) {
-                        defer { try? handle.close() }
-                        let magicData = handle.readData(ofLength: 8)
-                        if let magic = String(data: magicData, encoding: .utf8), magic == magicEncryptedHeader {
-                            _ = handle.readData(ofLength: 16) // salt
-                            let sumLenData = handle.readData(ofLength: 4)
-                            if sumLenData.count == 4 {
-                                let sumLen = Int(sumLenData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
-                                if sumLen > 0 && sumLen < 65536 {
-                                    let sumData = handle.readData(ofLength: sumLen)
-                                    if let json = try? JSONSerialization.jsonObject(with: sumData) as? [String: Any] {
-                                        let devName = json["deviceName"] as? String ?? "Sony Walkman"
-                                        let devModel = json["deviceModel"] as? String ?? "Walkman"
-                                        let summary = json["scopeSummary"] as? String ?? "Encrypted Backup"
-                                        let count = json["totalFiles"] as? Int ?? 0
-                                        let bBytes = (json["totalBytes"] as? NSNumber)?.int64Value ?? size
-
-                                        manifestPreview = BackupManifest(
-                                            createdAt: modDate,
-                                            deviceName: devName,
-                                            deviceModel: devModel,
-                                            sourceDriveMount: "",
-                                            sourceDriveName: devName,
-                                            sourceDriveType: "internal",
-                                            scopeType: .full,
-                                            scopeSummary: summary,
-                                            isEncrypted: true,
-                                            totalFiles: count,
-                                            totalBytes: bBytes,
-                                            files: []
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    results.append(DiscoveredBackup(
-                        url: fileURL,
-                        filename: name,
-                        destinationType: dest.type,
-                        isEncrypted: true,
-                        dateModified: modDate,
-                        sizeBytes: size,
-                        manifest: manifestPreview
-                    ))
+                let stdPath = fileURL.standardizedFileURL.path
+                guard !seenPaths.contains(stdPath) else { continue }
+                if let backup = inspectBackup(at: fileURL, destinationType: dest.type) {
+                    seenPaths.insert(stdPath)
+                    results.append(backup)
                 }
             }
         }
@@ -947,14 +1198,14 @@ public final class BackupRestoreService: @unchecked Sendable {
         passphrase: String?,
         onProgress: @escaping (BackupProgress) -> Void
     ) async throws -> RestoreResult {
-        isCancelled = false
+        resetCancellation()
         let fm = FileManager.default
         let isEncrypted = backupURL.pathExtension.lowercased() == "enc" || backupURL.lastPathComponent.hasSuffix(".enc")
         let targetMountURL = URL(fileURLWithPath: targetDrive.mountPoint)
 
         if isEncrypted {
             // MARK: Restore from Encrypted Container
-            guard let pass = passphrase, !pass.isEmpty else {
+            guard let pass = passphrase, !pass.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NSError(domain: "BackupRestore", code: 401, userInfo: [NSLocalizedDescriptionKey: "Passphrase is required to decrypt this backup."])
             }
 
@@ -964,29 +1215,32 @@ public final class BackupRestoreService: @unchecked Sendable {
             defer { try? handle.close() }
 
             // 1. Verify Magic
-            let magicData = handle.readData(ofLength: 8)
+            let magicData = try readExact(8, from: handle)
             guard let magic = String(data: magicData, encoding: .utf8), magic == magicEncryptedHeader else {
                 throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid backup format or unencrypted file."])
             }
 
             // 2. Read Salt and derive key
-            let salt = handle.readData(ofLength: 16)
+            let salt = try readExact(16, from: handle)
             guard let key = deriveKey(passphrase: pass, salt: salt) else {
                 throw NSError(domain: "BackupRestore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Key derivation failed."])
             }
 
             // 3. Skip Public Summary
-            let sumLenData = handle.readData(ofLength: 4)
+            let sumLenData = try readExact(4, from: handle)
             let sumLen = Int(sumLenData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
-            _ = handle.readData(ofLength: sumLen)
+            guard sumLen >= 0 && sumLen <= 1_048_576 else {
+                throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Corrupted backup summary header."])
+            }
+            _ = try readExact(sumLen, from: handle)
 
             // 4. Decrypt Manifest
-            let manLenData = handle.readData(ofLength: 4)
-            guard manLenData.count == 4 else {
-                throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Corrupted backup container header."])
-            }
+            let manLenData = try readExact(4, from: handle)
             let manLen = Int(manLenData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
-            let manBoxData = handle.readData(ofLength: manLen)
+            guard manLen > 0 && manLen <= 104_857_600 else {
+                throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Corrupted backup manifest length."])
+            }
+            let manBoxData = try readExact(manLen, from: handle)
 
             let decryptedManifestData: Data
             do {
@@ -998,10 +1252,10 @@ public final class BackupRestoreService: @unchecked Sendable {
 
             let manifest = try JSONDecoder().decode(BackupManifest.self, from: decryptedManifestData)
 
-            // 5. Check Target Capacity (accounting for existing files that will be overwritten)
+            // 5. Validate all target paths & Check Target Capacity (using live free space)
             var netBytesRequired: Int64 = 0
             for entry in manifest.files {
-                let targetURL = targetMountURL.appendingPathComponent(entry.relativePath)
+                let targetURL = try safeTargetURL(relativePath: entry.relativePath, under: targetMountURL)
                 if fm.fileExists(atPath: targetURL.path) {
                     let existingSize = (try? fm.attributesOfItem(atPath: targetURL.path)[.size] as? Int64) ?? 0
                     if entry.sizeBytes > existingSize {
@@ -1012,22 +1266,28 @@ public final class BackupRestoreService: @unchecked Sendable {
                 }
             }
 
-            if targetDrive.freeBytes < netBytesRequired {
+            let liveFreeBytes = getFreeSpace(for: targetMountURL) ?? targetDrive.freeBytes
+            if liveFreeBytes < netBytesRequired {
                 let reqMB = Double(netBytesRequired) / 1_048_576.0
-                let freeMB = Double(targetDrive.freeBytes) / 1_048_576.0
+                let freeMB = Double(liveFreeBytes) / 1_048_576.0
                 throw NSError(domain: "BackupRestore", code: 507, userInfo: [NSLocalizedDescriptionKey: "Insufficient free space on \(targetDrive.name). Requires \(String(format: "%.1f MB", reqMB)) additional space, available \(String(format: "%.1f MB", freeMB))."])
             }
 
-            // 6. Read File Count
-            let countData = handle.readData(ofLength: 4)
+            // 6. Read File Count & validate against manifest
+            let countData = try readExact(4, from: handle)
             let fileCount = Int(countData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+            guard fileCount == manifest.files.count else {
+                throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Backup archive file count mismatch (header: \(fileCount), manifest: \(manifest.files.count))."])
+            }
 
             var bytesRestored: Int64 = 0
             var createdDirs = Set<String>()
             var lastProgressTime: CFAbsoluteTime = 0
 
             for (idx, entry) in manifest.files.enumerated() {
-                if isCancelled {
+                if isOperationCancelled {
+                    _ = await WalkmanEngine.shared.cleanGhostFiles(mountPoint: targetDrive.mountPoint)
+                    sync()
                     throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Restore cancelled by user."])
                 }
 
@@ -1045,10 +1305,12 @@ public final class BackupRestoreService: @unchecked Sendable {
                 }
 
                 try autoreleasepool {
-                    let lenData = handle.readData(ofLength: 8)
-                    guard lenData.count == 8 else { return }
-                    let dLen = Int(lenData.withUnsafeBytes { $0.load(as: UInt64.self).bigEndian })
-                    let sealedData = handle.readData(ofLength: dLen)
+                    let lenData = try readExact(8, from: handle)
+                    let dLenU64 = lenData.withUnsafeBytes { $0.load(as: UInt64.self).bigEndian }
+                    guard dLenU64 <= 4_294_967_296 else {
+                        throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid encrypted chunk size for \(entry.relativePath)."])
+                    }
+                    let sealedData = try readExact(Int(dLenU64), from: handle)
 
                     let fileBytes: Data
                     do {
@@ -1059,7 +1321,7 @@ public final class BackupRestoreService: @unchecked Sendable {
                     }
 
                     // Write file to Walkman target (direct write avoids slow .atomic rename on FAT32/exFAT)
-                    let targetURL = targetMountURL.appendingPathComponent(entry.relativePath)
+                    let targetURL = try safeTargetURL(relativePath: entry.relativePath, under: targetMountURL)
                     let parentDir = targetURL.deletingLastPathComponent()
                     let parentDirPath = parentDir.path
 
@@ -1097,10 +1359,11 @@ public final class BackupRestoreService: @unchecked Sendable {
                 throw NSError(domain: "BackupRestore", code: 400, userInfo: [NSLocalizedDescriptionKey: "manifest.json missing or invalid in backup bundle."])
             }
 
-            // Check Target Capacity (accounting for existing files that will be overwritten)
+            // Validate paths & Check Target Capacity (using live free space)
             var netBytesRequired: Int64 = 0
             for entry in manifest.files {
-                let targetURL = targetMountURL.appendingPathComponent(entry.relativePath)
+                _ = try safeTargetURL(relativePath: entry.relativePath, under: backupURL)
+                let targetURL = try safeTargetURL(relativePath: entry.relativePath, under: targetMountURL)
                 if fm.fileExists(atPath: targetURL.path) {
                     let existingSize = (try? fm.attributesOfItem(atPath: targetURL.path)[.size] as? Int64) ?? 0
                     if entry.sizeBytes > existingSize {
@@ -1111,9 +1374,10 @@ public final class BackupRestoreService: @unchecked Sendable {
                 }
             }
 
-            if targetDrive.freeBytes < netBytesRequired {
+            let liveFreeBytes = getFreeSpace(for: targetMountURL) ?? targetDrive.freeBytes
+            if liveFreeBytes < netBytesRequired {
                 let reqMB = Double(netBytesRequired) / 1_048_576.0
-                let freeMB = Double(targetDrive.freeBytes) / 1_048_576.0
+                let freeMB = Double(liveFreeBytes) / 1_048_576.0
                 throw NSError(domain: "BackupRestore", code: 507, userInfo: [NSLocalizedDescriptionKey: "Insufficient free space on \(targetDrive.name). Requires \(String(format: "%.1f MB", reqMB)) additional space, available \(String(format: "%.1f MB", freeMB))."])
             }
 
@@ -1123,7 +1387,9 @@ public final class BackupRestoreService: @unchecked Sendable {
             var lastProgressTime: CFAbsoluteTime = 0
 
             for (idx, entry) in manifest.files.enumerated() {
-                if isCancelled {
+                if isOperationCancelled {
+                    _ = await WalkmanEngine.shared.cleanGhostFiles(mountPoint: targetDrive.mountPoint)
+                    sync()
                     throw NSError(domain: "BackupRestore", code: -999, userInfo: [NSLocalizedDescriptionKey: "Restore cancelled by user."])
                 }
 
@@ -1140,29 +1406,33 @@ public final class BackupRestoreService: @unchecked Sendable {
                     ))
                 }
 
-                let sourceFileURL = backupURL.appendingPathComponent(entry.relativePath)
-                let targetFileURL = targetMountURL.appendingPathComponent(entry.relativePath)
+                let sourceFileURL = try safeTargetURL(relativePath: entry.relativePath, under: backupURL)
+                let targetFileURL = try safeTargetURL(relativePath: entry.relativePath, under: targetMountURL)
 
-                if fm.fileExists(atPath: sourceFileURL.path) {
-                    let parentDir = targetFileURL.deletingLastPathComponent()
-                    let parentDirPath = parentDir.path
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: sourceFileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+                    throw NSError(domain: "BackupRestore", code: 404, userInfo: [NSLocalizedDescriptionKey: "Backup bundle is incomplete: missing file \(entry.relativePath)."])
+                }
 
-                    if !createdDirs.contains(parentDirPath) {
-                        if !fm.fileExists(atPath: parentDirPath) {
-                            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                        }
-                        createdDirs.insert(parentDirPath)
+                let parentDir = targetFileURL.deletingLastPathComponent()
+                let parentDirPath = parentDir.path
+
+                if !createdDirs.contains(parentDirPath) {
+                    if !fm.fileExists(atPath: parentDirPath) {
+                        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
                     }
+                    createdDirs.insert(parentDirPath)
+                }
 
-                    let srcPath = sourceFileURL.path
-                    let dstPath = targetFileURL.path
-                    let status = copyfile(srcPath, dstPath, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_UNLINK))
-                    if status != 0 {
-                        if fm.fileExists(atPath: dstPath) {
-                            try? fm.removeItem(at: targetFileURL)
-                        }
-                        try fm.copyItem(at: sourceFileURL, to: targetFileURL)
+                // COPYFILE_DATA avoids copying macOS xattrs onto FAT32/exFAT Walkman storage
+                let srcPath = sourceFileURL.path
+                let dstPath = targetFileURL.path
+                let status = copyfile(srcPath, dstPath, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_UNLINK))
+                if status != 0 {
+                    if fm.fileExists(atPath: dstPath) {
+                        try? fm.removeItem(at: targetFileURL)
                     }
+                    try fm.copyItem(at: sourceFileURL, to: targetFileURL)
                 }
 
                 bytesRestored += entry.sizeBytes

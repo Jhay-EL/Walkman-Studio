@@ -67,11 +67,8 @@ public struct BackupRestoreView: View {
     @State private var estimatedCount: Int = 0
     @State private var estimatedBytes: Int64 = 0
 
-    // In-Flight Backup
-    @State private var isBackingUp: Bool = false
-    @State private var backupProgress: BackupProgress? = nil
-    @State private var backupSuccessURL: URL? = nil
-    @State private var backupErrorMessage: String? = nil
+    // Persistent In-Flight Job State (survives tab switches)
+    @ObservedObject private var jobManager = BackupRestoreJobManager.shared
     @State private var isBackupSuccessHovered: Bool = false
     @State private var backupSuccessDismissTask: Task<Void, Never>? = nil
 
@@ -89,16 +86,13 @@ public struct BackupRestoreView: View {
     @State private var targetDriveMount: String = ""
     @State private var restorePassphrase: String = ""
     @State private var showRestorePassphrase: Bool = false
-    @State private var isRestoring: Bool = false
-    @State private var restoreProgress: BackupProgress? = nil
-    @State private var restoreSuccessResult: RestoreResult? = nil
-    @State private var restoreErrorMessage: String? = nil
     @State private var isRestoreSuccessHovered: Bool = false
     @State private var restoreSuccessDismissTask: Task<Void, Never>? = nil
 
     // Background Scan Tasks
     @State private var sourceScanTask: Task<Void, Never>? = nil
     @State private var destinationScanTask: Task<Void, Never>? = nil
+    @State private var scopeEstimateTask: Task<Void, Never>? = nil
 
     public init(
         drives: [WalkmanDrive],
@@ -131,6 +125,7 @@ public struct BackupRestoreView: View {
     }
 
     private func recalculateEstimatedScope() {
+        scopeEstimateTask?.cancel()
         guard let drive = currentSourceDrive else {
             self.estimatedCount = 0
             self.estimatedBytes = 0
@@ -150,13 +145,21 @@ public struct BackupRestoreView: View {
             self.estimatedBytes = max(trackBytes, drive.usedBytes)
 
         case .playlists:
-            let items = BackupRestoreService.shared.resolveFilesToBackup(
-                drive: drive,
-                scope: BackupScopeConfig(type: .playlists),
-                allTracks: sourceTracks
-            )
-            self.estimatedCount = items.count
-            self.estimatedBytes = items.reduce(0) { $0 + $1.sizeBytes }
+            let tracksSnapshot = sourceTracks
+            scopeEstimateTask = Task.detached(priority: .userInitiated) {
+                let items = BackupRestoreService.shared.resolveFilesToBackup(
+                    drive: drive,
+                    scope: BackupScopeConfig(type: .playlists),
+                    allTracks: tracksSnapshot
+                )
+                let count = items.count
+                let bytes = items.reduce(Int64(0)) { $0 + $1.sizeBytes }
+                await MainActor.run {
+                    guard !Task.isCancelled, self.selectedScope == .playlists, self.sourceDriveMount == mount else { return }
+                    self.estimatedCount = count
+                    self.estimatedBytes = bytes
+                }
+            }
 
         case .learning:
             var count = 0
@@ -245,6 +248,8 @@ public struct BackupRestoreView: View {
                 if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
                     while let fileURL = enumerator.nextObject() as? URL {
                         if Task.isCancelled { return }
+                        let rv = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                        guard rv?.isRegularFile == true else { continue }
                         let name = fileURL.lastPathComponent.lowercased()
                         if name == ".ds_store" || name.hasPrefix("._") || name.hasPrefix(".spotlight") || name.hasPrefix(".trashes") {
                             continue
@@ -275,9 +280,10 @@ public struct BackupRestoreView: View {
         }
     }
 
-    private func refreshDestinationsAsync() {
+    private func refreshDestinationsAsync(selectDestinationId: String? = nil) {
         let walkmanMounts = Set(drives.map(\.mountPoint))
         let customPath = UserDefaults.standard.string(forKey: "walkman_custom_backup_dest")
+        let manualEntries = jobManager.manualBackups
 
         destinationScanTask?.cancel()
         destinationScanTask = Task.detached(priority: .userInitiated) {
@@ -287,22 +293,36 @@ public struct BackupRestoreView: View {
                 customPath: customPath
             )
             if Task.isCancelled { return }
-            let found = BackupRestoreService.shared.discoverBackups(in: detected)
+            var found = BackupRestoreService.shared.discoverBackups(in: detected)
             if Task.isCancelled { return }
+
+            // Re-merge any manually browsed backups that still exist on disk
+            var existingPaths = Set(found.map { $0.url.standardizedFileURL.path })
+            for manual in manualEntries {
+                let stdPath = manual.url.standardizedFileURL.path
+                if !existingPaths.contains(stdPath),
+                   let refreshed = BackupRestoreService.shared.inspectBackup(at: manual.url, destinationType: .custom) {
+                    found.insert(refreshed, at: 0)
+                    existingPaths.insert(stdPath)
+                }
+            }
+            let mergedFound = found.sorted { $0.dateModified > $1.dateModified }
 
             await MainActor.run {
                 guard !Task.isCancelled else { return }
                 self.destinations = detected
-                if !detected.contains(where: { $0.id == self.selectedDestinationId }) {
+                if let preferredId = selectDestinationId, detected.contains(where: { $0.id == preferredId }) {
+                    self.selectedDestinationId = preferredId
+                } else if !detected.contains(where: { $0.id == self.selectedDestinationId }) {
                     if let firstAvail = detected.first(where: { $0.isAvailable }) {
                         self.selectedDestinationId = firstAvail.id
                     } else if let first = detected.first {
                         self.selectedDestinationId = first.id
                     }
                 }
-                self.discoveredBackups = found
-                if self.selectedBackup == nil || !found.contains(where: { $0.url == self.selectedBackup?.url }) {
-                    self.selectedBackup = found.first
+                self.discoveredBackups = mergedFound
+                if self.selectedBackup == nil || !mergedFound.contains(where: { $0.url == self.selectedBackup?.url }) {
+                    self.selectedBackup = mergedFound.first
                 }
             }
         }
@@ -315,7 +335,7 @@ public struct BackupRestoreView: View {
             guard !Task.isCancelled else { return }
             if !isBackupSuccessHovered {
                 withAnimation(.easeInOut(duration: 0.35)) {
-                    backupSuccessURL = nil
+                    jobManager.backupSuccessURL = nil
                 }
             }
         }
@@ -328,7 +348,7 @@ public struct BackupRestoreView: View {
             guard !Task.isCancelled else { return }
             if !isRestoreSuccessHovered {
                 withAnimation(.easeInOut(duration: 0.35)) {
-                    restoreSuccessResult = nil
+                    jobManager.restoreSuccessResult = nil
                 }
             }
         }
@@ -371,8 +391,19 @@ public struct BackupRestoreView: View {
         .onDisappear {
             sourceScanTask?.cancel()
             destinationScanTask?.cancel()
+            scopeEstimateTask?.cancel()
             backupSuccessDismissTask?.cancel()
             restoreSuccessDismissTask?.cancel()
+        }
+        .onChange(of: drives) { _, newDrives in
+            if !newDrives.contains(where: { $0.mountPoint == sourceDriveMount }) {
+                sourceDriveMount = activeDrive?.mountPoint ?? newDrives.first?.mountPoint ?? ""
+            }
+            if !newDrives.contains(where: { $0.mountPoint == targetDriveMount }) {
+                targetDriveMount = activeDrive?.mountPoint ?? newDrives.first?.mountPoint ?? ""
+            }
+            updateSourceDriveTracks(mount: sourceDriveMount)
+            refreshDestinationsAsync()
         }
         .onChange(of: selectedScope) { _, _ in
             recalculateEstimatedScope()
@@ -494,7 +525,7 @@ public struct BackupRestoreView: View {
     private var topBarModeSwitcher: some View {
         BackupRestoreModeSegmentedBar(
             selectedMode: $selectedMode,
-            disabled: isBackingUp || isRestoring,
+            disabled: jobManager.isBusy,
             onSelect: { mode in
                 withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                     selectedMode = mode
@@ -1018,13 +1049,13 @@ public struct BackupRestoreView: View {
     }
 
     private var passwordsMatch: Bool {
-        !passphrase.isEmpty && passphrase == confirmPassphrase
+        !passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && passphrase == confirmPassphrase
     }
 
     // MARK: - Backup Action Panel
     private var backupActionPanel: some View {
         VStack(spacing: 12) {
-            if let err = backupErrorMessage {
+            if let err = jobManager.backupErrorMessage {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 14))
@@ -1034,7 +1065,7 @@ public struct BackupRestoreView: View {
                         .font(WalkmanFont.calloutMedium)
                         .foregroundStyle(Color.red)
                     Spacer()
-                    Button("Dismiss") { backupErrorMessage = nil }
+                    Button("Dismiss") { jobManager.backupErrorMessage = nil }
                         .font(WalkmanFont.calloutMedium)
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
@@ -1046,7 +1077,7 @@ public struct BackupRestoreView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if let successURL = backupSuccessURL {
+            if let successURL = jobManager.backupSuccessURL {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         Image(systemName: "checkmark.seal.fill")
@@ -1123,7 +1154,7 @@ public struct BackupRestoreView: View {
                 ))
             }
 
-            if isBackingUp, let prog = backupProgress {
+            if jobManager.isBackingUp, let prog = jobManager.backupProgress {
                 VStack(spacing: 8) {
                     HStack {
                         Text(prog.phase.rawValue)
@@ -1161,7 +1192,7 @@ public struct BackupRestoreView: View {
                     HStack {
                         Spacer()
                         Button("Cancel Backup") {
-                            BackupRestoreService.shared.cancel()
+                            jobManager.cancelCurrentOperation()
                         }
                         .font(WalkmanFont.calloutMedium)
                         .foregroundStyle(Color.red.opacity(0.9))
@@ -1234,7 +1265,7 @@ public struct BackupRestoreView: View {
         Button(action: {
             backupSuccessDismissTask?.cancel()
             withAnimation(.easeInOut(duration: 0.25)) {
-                backupSuccessURL = nil
+                jobManager.backupSuccessURL = nil
             }
         }) {
             Image(systemName: "xmark")
@@ -1270,16 +1301,14 @@ public struct BackupRestoreView: View {
         if isEncrypted && !passwordsMatch { return false }
         if selectedScope == .albums && selectedAlbumKeys.isEmpty { return false }
         if selectedScope == .tracks && selectedTrackPaths.isEmpty { return false }
-        if isBackingUp { return false }
+        if selectedScope != .full && estimatedCount == 0 { return false }
+        if jobManager.isBusy { return false }
         return true
     }
 
     private func startBackup() {
         guard let source = currentSourceDrive, let dest = currentDestination else { return }
-        backupErrorMessage = nil
         backupSuccessDismissTask?.cancel()
-        backupSuccessURL = nil
-        isBackingUp = true
 
         let config = BackupScopeConfig(
             type: selectedScope,
@@ -1288,39 +1317,17 @@ public struct BackupRestoreView: View {
         )
         let pass = isEncrypted ? passphrase : nil
 
-        Task {
-            do {
-                let savedURL = try await BackupRestoreService.shared.performBackup(
-                    sourceDrive: source,
-                    destination: dest,
-                    scope: config,
-                    allTracks: sourceTracks,
-                    deviceInfo: deviceInfo,
-                    isEncrypted: isEncrypted,
-                    passphrase: pass
-                ) { prog in
-                    Task { @MainActor in
-                        self.backupProgress = prog
-                    }
-                }
-
-                await MainActor.run {
-                    self.isBackingUp = false
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        self.backupSuccessURL = savedURL
-                    }
-                    self.refreshDestinationsAsync()
-                    self.scheduleBackupSuccessAutoDismiss(seconds: 5.0)
-                }
-            } catch {
-                await MainActor.run {
-                    self.isBackingUp = false
-                    let nsErr = error as NSError
-                    if nsErr.code != -999 && !nsErr.localizedDescription.contains("cancelled") {
-                        self.backupErrorMessage = error.localizedDescription
-                    }
-                }
-            }
+        jobManager.startBackup(
+            sourceDrive: source,
+            destination: dest,
+            scope: config,
+            allTracks: sourceTracks,
+            deviceInfo: deviceInfo,
+            isEncrypted: isEncrypted,
+            passphrase: pass
+        ) { _ in
+            self.refreshDestinationsAsync()
+            self.scheduleBackupSuccessAutoDismiss(seconds: 5.0)
         }
     }
 
@@ -1728,7 +1735,7 @@ public struct BackupRestoreView: View {
     // MARK: - Restore Action Panel
     private var restoreActionPanel: some View {
         VStack(spacing: 12) {
-            if let err = restoreErrorMessage {
+            if let err = jobManager.restoreErrorMessage {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 14))
@@ -1738,7 +1745,7 @@ public struct BackupRestoreView: View {
                         .font(WalkmanFont.calloutMedium)
                         .foregroundStyle(Color.red)
                     Spacer()
-                    Button("Dismiss") { restoreErrorMessage = nil }
+                    Button("Dismiss") { jobManager.restoreErrorMessage = nil }
                         .font(WalkmanFont.calloutMedium)
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
@@ -1750,7 +1757,7 @@ public struct BackupRestoreView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if let res = restoreSuccessResult {
+            if let res = jobManager.restoreSuccessResult {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         Image(systemName: "checkmark.seal.fill")
@@ -1819,7 +1826,7 @@ public struct BackupRestoreView: View {
                 ))
             }
 
-            if isRestoring, let prog = restoreProgress {
+            if jobManager.isRestoring, let prog = jobManager.restoreProgress {
                 VStack(spacing: 8) {
                     HStack {
                         Text(prog.phase.rawValue)
@@ -1857,7 +1864,7 @@ public struct BackupRestoreView: View {
                     HStack {
                         Spacer()
                         Button("Cancel Restore") {
-                            BackupRestoreService.shared.cancel()
+                            jobManager.cancelCurrentOperation()
                         }
                         .font(WalkmanFont.calloutMedium)
                         .foregroundStyle(Color.red.opacity(0.9))
@@ -1913,7 +1920,7 @@ public struct BackupRestoreView: View {
         Button(action: {
             restoreSuccessDismissTask?.cancel()
             withAnimation(.easeInOut(duration: 0.25)) {
-                restoreSuccessResult = nil
+                jobManager.restoreSuccessResult = nil
             }
         }) {
             Image(systemName: "xmark")
@@ -1949,48 +1956,23 @@ public struct BackupRestoreView: View {
         if let b = selectedBackup, b.isEncrypted && restorePassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
-        if isRestoring { return false }
+        if jobManager.isBusy { return false }
         return true
     }
 
     private func startRestore() {
         guard let backup = selectedBackup, let target = currentTargetDrive else { return }
-        restoreErrorMessage = nil
         restoreSuccessDismissTask?.cancel()
-        restoreSuccessResult = nil
-        isRestoring = true
 
         let pass = backup.isEncrypted ? restorePassphrase : nil
 
-        Task {
-            do {
-                let result = try await BackupRestoreService.shared.performRestore(
-                    backupURL: backup.url,
-                    targetDrive: target,
-                    passphrase: pass
-                ) { prog in
-                    Task { @MainActor in
-                        self.restoreProgress = prog
-                    }
-                }
-
-                await MainActor.run {
-                    self.isRestoring = false
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        self.restoreSuccessResult = result
-                    }
-                    self.onRestoreComplete()
-                    self.scheduleRestoreSuccessAutoDismiss(seconds: 5.0)
-                }
-            } catch {
-                await MainActor.run {
-                    self.isRestoring = false
-                    let nsErr = error as NSError
-                    if nsErr.code != -999 && !nsErr.localizedDescription.contains("cancelled") {
-                        self.restoreErrorMessage = error.localizedDescription
-                    }
-                }
-            }
+        jobManager.startRestore(
+            backupURL: backup.url,
+            targetDrive: target,
+            passphrase: pass
+        ) { _ in
+            self.onRestoreComplete()
+            self.scheduleRestoreSuccessAutoDismiss(seconds: 5.0)
         }
     }
 
@@ -2005,8 +1987,7 @@ public struct BackupRestoreView: View {
 
         if panel.runModal() == .OK, let url = panel.url {
             UserDefaults.standard.set(url.path, forKey: "walkman_custom_backup_dest")
-            refreshDestinationsAsync()
-            selectedDestinationId = "custom_dir"
+            refreshDestinationsAsync(selectDestinationId: "custom_dir")
         }
     }
 
@@ -2019,21 +2000,22 @@ public struct BackupRestoreView: View {
         panel.message = "Select a .walkmanbackup bundle or .walkmanbackup.enc encrypted archive to restore."
 
         if panel.runModal() == .OK, let url = panel.url {
-            let isEnc = url.pathExtension.lowercased() == "enc" || url.lastPathComponent.hasSuffix(".enc")
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let modDate = attrs?[.modificationDate] as? Date ?? Date()
-            let size = attrs?[.size] as? Int64 ?? 0
+            guard let manualBackup = BackupRestoreService.shared.inspectBackup(at: url, destinationType: .custom) else {
+                jobManager.restoreErrorMessage = "Selected item is not a valid Walkman Studio backup (.walkmanbackup bundle with manifest.json or .walkmanbackup.enc archive)."
+                return
+            }
 
-            let manualBackup = DiscoveredBackup(
-                url: url,
-                filename: url.lastPathComponent,
-                destinationType: .custom,
-                isEncrypted: isEnc,
-                dateModified: modDate,
-                sizeBytes: size
-            )
-            self.discoveredBackups.insert(manualBackup, at: 0)
-            self.selectedBackup = manualBackup
+            jobManager.restoreErrorMessage = nil
+            let stdPath = manualBackup.url.standardizedFileURL.path
+            if !jobManager.manualBackups.contains(where: { $0.url.standardizedFileURL.path == stdPath }) {
+                jobManager.manualBackups.insert(manualBackup, at: 0)
+            }
+            if let existingIdx = discoveredBackups.firstIndex(where: { $0.url.standardizedFileURL.path == stdPath }) {
+                self.selectedBackup = discoveredBackups[existingIdx]
+            } else {
+                self.discoveredBackups.insert(manualBackup, at: 0)
+                self.selectedBackup = manualBackup
+            }
         }
     }
 }
@@ -3252,7 +3234,7 @@ private struct BackupConfirmationSheet: View {
 
     private var destinationCard: some View {
         HStack(spacing: 12) {
-            Image(systemName: destination.type == .local ? "laptopcomputer" : "externaldrive.fill")
+            Image(systemName: destination.icon)
                 .font(.system(size: 20))
                 .foregroundStyle(WalkmanTheme.silver)
                 .frame(width: 32)
@@ -3275,7 +3257,7 @@ private struct BackupConfirmationSheet: View {
 
             Spacer()
 
-            Text(destination.type == .local ? "Local Mac" : "External SSD")
+            Text(destination.type == .local ? "Local Mac" : (destination.type == .custom ? "Custom Folder" : "External Drive"))
                 .font(WalkmanFont.badge)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
