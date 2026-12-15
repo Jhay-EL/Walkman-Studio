@@ -946,6 +946,10 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 let url = URL(fileURLWithPath: tr.fullPath)
                 guard FileManager.default.fileExists(atPath: tr.fullPath) else { continue }
                 let senseMe = SenseMeEngine.shared.inspect(fileURL: url)
+                let ext = url.pathExtension.lowercased()
+                let supportsOnDiskSMFM = (ext == "flac" || ext == "mp3")
+                // Never wipe DB-cached SenseMe analysis for formats that don't embed SMFM on disk
+                guard senseMe.isAnalyzed || supportsOnDiskSMFM else { continue }
                 if senseMe.isAnalyzed != tr.isSenseMeAnalyzed || (senseMe.isAnalyzed && tr.senseMeChannels.isEmpty) {
                     updatedList[i].isSenseMeAnalyzed = senseMe.isAnalyzed
                     updatedList[i].senseMeBpm = senseMe.isAnalyzed ? senseMe.bpm : nil
@@ -1001,12 +1005,17 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         }
 
         for (idx, tr) in targets.enumerated() {
+            if Task.isCancelled { break }
             let url = URL(fileURLWithPath: tr.fullPath)
             guard FileManager.default.fileExists(atPath: tr.fullPath) else { continue }
             progressHandler(idx + 1, total, tr.title)
 
-            // High-speed on-board acoustic analysis
-            guard let info = try? SenseMeEngine.shared.analyzeTrackOnBoard(fileURL: url, injectSMFM: true) else { continue }
+            // High-speed on-board acoustic analysis (async, respects forceReanalyzeAll)
+            guard let info = try? await SenseMeEngine.shared.analyzeTrackOnBoardAsync(
+                fileURL: url,
+                injectSMFM: true,
+                forceReanalyze: forceReanalyzeAll
+            ) else { continue }
             if info.isAnalyzed {
                 updatedResults.append((tr.fullPath, info))
 
