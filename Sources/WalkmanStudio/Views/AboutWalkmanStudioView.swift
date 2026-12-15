@@ -36,6 +36,7 @@ public struct AboutWalkmanStudioView: View {
     
     @State private var selectedTab: AboutTab
     @State private var showActiveTransferConfirm: Bool = false
+    @State private var enlargedDAPModel: SupportedWalkmanModel? = nil
     @ObservedObject private var updateService = AppUpdateService.shared
     @ObservedObject private var transferService = TransferQueueService.shared
     
@@ -178,9 +179,20 @@ public struct AboutWalkmanStudioView: View {
         .onAppear {
             selectedTab = initialTab
         }
+        .onChange(of: selectedTab) { _, _ in
+            enlargedDAPModel = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: .checkForUpdates)) { _ in
             withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                enlargedDAPModel = nil
                 selectedTab = .updates
+            }
+        }
+        .overlay {
+            if let model = enlargedDAPModel {
+                enlargedDAPPreviewOverlay(for: model)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .zIndex(50)
             }
         }
         .background(
@@ -326,11 +338,11 @@ public struct AboutWalkmanStudioView: View {
                         VStack(spacing: 1) {
                             ForEach(cat.models) { m in
                                 HStack(spacing: 12) {
-                                    WalkmanDeviceIconView(
-                                        size: 32,
-                                        modelName: m.modelCode,
-                                        hasBackground: false
-                                    )
+                                    SupportedDAPIconButton(modelCode: m.modelCode) {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                            enlargedDAPModel = m
+                                        }
+                                    }
                                     
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(m.modelCode)
@@ -382,6 +394,113 @@ public struct AboutWalkmanStudioView: View {
         }
     }
     
+    private func enlargedDAPPreviewOverlay(for model: SupportedWalkmanModel) -> some View {
+        ZStack {
+            Color.black.opacity(0.62)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                        enlargedDAPModel = nil
+                    }
+                }
+
+            VStack(spacing: 14) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.series.uppercased())
+                            .font(WalkmanFont.sectionHeader)
+                            .foregroundStyle(WalkmanTheme.hiResGold)
+                        Text(model.modelCode)
+                            .font(WalkmanFont.title3)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    SheetCloseButton {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                            enlargedDAPModel = nil
+                        }
+                    }
+                    .keyboardShortcut(.escape, modifiers: [])
+                }
+
+                ZStack {
+                    RadialGradient(
+                        colors: [
+                            Color.white.opacity(0.11),
+                            Color.white.opacity(0.03),
+                            Color.clear
+                        ],
+                        center: .center,
+                        startRadius: 16,
+                        endRadius: 155
+                    )
+                    .frame(width: 310, height: 310)
+
+                    WalkmanDeviceIconView(
+                        size: 280,
+                        modelName: model.modelCode,
+                        hasBackground: false
+                    )
+                    .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 12)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 300)
+                .background(Color.white.opacity(0.025))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.85)
+                )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(model.description)
+                        .font(WalkmanFont.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        statusPill(model.releaseYear, color: WalkmanTheme.silverLight)
+                        statusPill(model.osType, color: WalkmanTheme.hiResGold)
+                        Spacer()
+                        Text(model.storageOptions)
+                            .font(WalkmanFont.monoSmall)
+                            .foregroundStyle(WalkmanTheme.silverMuted)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(width: 460)
+            .background(
+                ZStack {
+                    WalkmanTheme.card.opacity(0.95)
+                        .background(.ultraThinMaterial)
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(0.18), location: 0.0),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 6)
+                        Spacer(minLength: 0)
+                    }
+                }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.9)
+            )
+            .shadow(color: Color.black.opacity(0.60), radius: 30, x: 0, y: 14)
+        }
+    }
+
     // MARK: - Tab 2: Developer & Support View
     private var developerTabView: some View {
         ScrollView(.vertical, showsIndicators: true) {
@@ -1403,6 +1522,44 @@ private struct ReleaseNotesFormattedView: View {
                 .font(font)
                 .foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Supported DAP Clickable Icon Button
+private struct SupportedDAPIconButton: View {
+    let modelCode: String
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.white.opacity(isHovered ? 0.12 : 0.0))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.white.opacity(isHovered ? 0.24 : 0.0), lineWidth: 0.8)
+                    )
+
+                WalkmanDeviceIconView(
+                    size: 32,
+                    modelName: modelCode,
+                    hasBackground: false
+                )
+                .scaleEffect(isHovered ? 1.12 : 1.0)
+            }
+            .frame(width: 38, height: 38)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("Click to enlarge \(modelCode)")
+        .onHover { h in
+            withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
+                isHovered = h
+            }
+            if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
     }
 }
