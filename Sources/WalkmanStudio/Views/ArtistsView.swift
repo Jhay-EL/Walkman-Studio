@@ -70,6 +70,7 @@ public struct ArtistsView: View, Equatable {
     @State private var pendingOverrideAlbumArtistName: String = ""
     @State private var isOverridingArtistTags: Bool = false
     @State private var overrideStatusBanner: String? = nil
+    @State private var rebuildTask: Task<Void, Never>? = nil
 
     private var groupingMode: ArtistGroupingMode {
         ArtistGroupingMode(rawValue: groupingModeRaw) ?? .artist
@@ -124,7 +125,16 @@ public struct ArtistsView: View, Equatable {
         self.onTransferTracks = onTransferTracks
         self.onTransferTrack = onTransferTrack
         
-        let initial = precomputedArtists ?? []
+        let savedModeRaw = UserDefaults.standard.string(forKey: "walkman_artist_grouping_mode") ?? ArtistGroupingMode.artist.rawValue
+        let savedMode = ArtistGroupingMode(rawValue: savedModeRaw) ?? .artist
+        let initial: [ArtistItem]
+        if savedMode == .artist {
+            initial = precomputedArtists ?? []
+        } else if tracks.count <= 3000 {
+            initial = Self.buildArtists(from: tracks, groupingMode: .albumArtist)
+        } else {
+            initial = []
+        }
         let targetName = initialSelectedArtistName ?? initial.first?.name
         let initialActive = initial.first(where: { $0.name == targetName }) ?? initial.first
         self._cachedArtists = State(initialValue: initial)
@@ -151,6 +161,7 @@ public struct ArtistsView: View, Equatable {
     
     nonisolated public static func buildArtists(from tracks: [Track], groupingMode: ArtistGroupingMode = .artist) -> [ArtistItem] {
         var grouped: [String: [Track]] = [:]
+        var artistNameCounts: [String: [String: Int]] = [:]
         for track in tracks {
             let rawName: String
             switch groupingMode {
@@ -160,21 +171,38 @@ public struct ArtistsView: View, Equatable {
                 rawName = track.effectiveAlbumArtist
             }
             let primary = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = primary.isEmpty ? "Unknown Artist" : primary
-            grouped[key, default: []].append(track)
+            let displayName = primary.isEmpty ? "Unknown Artist" : primary
+            let lowerKey = displayName.lowercased()
+            grouped[lowerKey, default: []].append(track)
+            artistNameCounts[lowerKey, default: [:]][displayName, default: 0] += 1
         }
         
         var list: [ArtistItem] = []
-        for (artistName, artistTracks) in grouped {
+        for (artistLowerKey, artistTracks) in grouped {
+            let artistName = artistNameCounts[artistLowerKey]?
+                .max(by: { lhs, rhs in
+                    if lhs.value != rhs.value { return lhs.value < rhs.value }
+                    return lhs.key.localizedStandardCompare(rhs.key) == .orderedDescending
+                })?.key ?? "Unknown Artist"
+
             var albumGrouped: [String: [Track]] = [:]
+            var albumNameCounts: [String: [String: Int]] = [:]
             for track in artistTracks {
                 let alb = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
-                let albumKey = alb.isEmpty ? "Unknown Album" : alb
-                albumGrouped[albumKey, default: []].append(track)
+                let displayAlbum = alb.isEmpty ? "Unknown Album" : alb
+                let albumLowerKey = displayAlbum.lowercased()
+                albumGrouped[albumLowerKey, default: []].append(track)
+                albumNameCounts[albumLowerKey, default: [:]][displayAlbum, default: 0] += 1
             }
             
             var albumItems: [AlbumItem] = []
-            for (albumName, albTracks) in albumGrouped {
+            for (albumLowerKey, albTracks) in albumGrouped {
+                let albumName = albumNameCounts[albumLowerKey]?
+                    .max(by: { lhs, rhs in
+                        if lhs.value != rhs.value { return lhs.value < rhs.value }
+                        return lhs.key.localizedStandardCompare(rhs.key) == .orderedDescending
+                    })?.key ?? "Unknown Album"
+
                 let sortedTracks = albTracks.sorted {
                     let n0 = Int($0.trackNum.components(separatedBy: "/").first ?? "0") ?? 0
                     let n1 = Int($1.trackNum.components(separatedBy: "/").first ?? "0") ?? 0
@@ -237,9 +265,12 @@ public struct ArtistsView: View, Equatable {
                 if art.name.localizedCaseInsensitiveContains(q) {
                     return true
                 }
-                // Secondary path: match album names or track titles
+                // Secondary path: match album names, track titles, or performing track artist
                 return art.albums.contains(where: { $0.name.localizedCaseInsensitiveContains(q) })
-                    || art.tracks.contains(where: { $0.title.localizedCaseInsensitiveContains(q) })
+                    || art.tracks.contains(where: {
+                        $0.title.localizedCaseInsensitiveContains(q)
+                        || $0.artist.localizedCaseInsensitiveContains(q)
+                    })
             }
         }
         
@@ -345,15 +376,17 @@ public struct ArtistsView: View, Equatable {
                 // Left Column: Artist Master List
                 let currentActiveName = activeArtist?.name
                 VStack(spacing: 0) {
-                    // Artists vs Album Artists Mode Switcher
-                    artistGroupingToggleView
-                        .padding(.horizontal, 8)
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
+                    if !showToolbar {
+                        // Artists vs Album Artists Mode Switcher (shown in sidebar when embedded without top toolbar)
+                        artistGroupingToggleView
+                            .padding(.horizontal, 8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
 
-                    Rectangle()
-                        .fill(Color.white.opacity(0.06))
-                        .frame(height: 0.75)
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 0.75)
+                    }
 
                     if displayedArtists.isEmpty {
                         leftEmptyStateView
@@ -523,6 +556,7 @@ public struct ArtistsView: View, Equatable {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .coordinateSpace(name: "artistsSplitContainer")
         }
         .onAppear {
             rebuildArtistsForCurrentMode()
@@ -551,14 +585,7 @@ public struct ArtistsView: View, Equatable {
                 recomputeDisplayedArtists()
                 return
             }
-            let mode = groupingMode
-            Task.detached(priority: .userInitiated) {
-                let built = Self.buildArtists(from: newTracks, groupingMode: mode)
-                await MainActor.run {
-                    self.cachedArtists = built
-                    self.recomputeDisplayedArtists()
-                }
-            }
+            rebuildArtistsForCurrentMode(using: newTracks)
         }
         .alert("Override Track Artist with Album Artist?", isPresented: $showOverrideArtistAlert) {
             Button("Cancel", role: .cancel) {}
@@ -598,6 +625,8 @@ public struct ArtistsView: View, Equatable {
             )
         }
         .onDisappear {
+            rebuildTask?.cancel()
+            rebuildTask = nil
             if hasPushedResizeCursor {
                 NSCursor.pop()
                 hasPushedResizeCursor = false
@@ -650,22 +679,26 @@ public struct ArtistsView: View, Equatable {
         .help("Switch between Track Artist and Album Artist grouping (ideal for OSTs, BGMs, and collaborations)")
     }
 
-    private func rebuildArtistsForCurrentMode() {
+    private func rebuildArtistsForCurrentMode(using overrideTracks: [Track]? = nil) {
+        rebuildTask?.cancel()
+        rebuildTask = nil
         let mode = groupingMode
-        if mode == .artist, let pre = precomputedArtists, !pre.isEmpty {
+        let sourceTracks = overrideTracks ?? tracks
+        if mode == .artist, overrideTracks == nil, let pre = precomputedArtists, !pre.isEmpty {
             cachedArtists = pre
             recomputeDisplayedArtists()
             return
         }
-        guard !tracks.isEmpty else {
+        guard !sourceTracks.isEmpty else {
             cachedArtists = []
             recomputeDisplayedArtists()
             return
         }
-        let currentTracks = tracks
-        Task.detached(priority: .userInitiated) {
-            let built = Self.buildArtists(from: currentTracks, groupingMode: mode)
+        rebuildTask = Task.detached(priority: .userInitiated) {
+            let built = Self.buildArtists(from: sourceTracks, groupingMode: mode)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard !Task.isCancelled, self.groupingMode == mode else { return }
                 self.cachedArtists = built
                 self.recomputeDisplayedArtists()
             }
@@ -677,6 +710,8 @@ public struct ArtistsView: View, Equatable {
         let target = artist.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, target != "Unknown Artist" else { return [] }
         return artist.tracks.filter { tr in
+            let explicitAlbumArtist = tr.albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !explicitAlbumArtist.isEmpty else { return false }
             let currentArtist = tr.artist.trimmingCharacters(in: .whitespacesAndNewlines)
             return currentArtist.localizedCaseInsensitiveCompare(target) != .orderedSame
         }
@@ -727,12 +762,17 @@ public struct ArtistsView: View, Equatable {
             let finalUpdated = updatedTracks
 
             await MainActor.run {
-                for updated in finalUpdated {
-                    LocalMusicLibraryService.shared.updateTrack(track: updated)
+                if !finalUpdated.isEmpty {
+                    LocalMusicLibraryService.shared.updateTracks(finalUpdated)
+                    var userInfo: [AnyHashable: Any] = ["tracks": finalUpdated]
+                    if finalUpdated.count == 1, let only = finalUpdated.first {
+                        userInfo["trackId"] = only.id
+                        userInfo["track"] = only
+                    }
                     NotificationCenter.default.post(
                         name: .trackMetadataDidUpdate,
                         object: nil,
-                        userInfo: ["trackId": updated.id, "track": updated]
+                        userInfo: userInfo
                     )
                 }
                 self.isOverridingArtistTags = false
@@ -794,11 +834,13 @@ public struct ArtistsView: View, Equatable {
         }
         .frame(width: 14)
         .onHover { hovering in
-            isSplitterHovered = hovering
+            if isSplitterHovered != hovering {
+                isSplitterHovered = hovering
+            }
             updateResizeCursor(hovering: hovering)
         }
         .gesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("artistsSplitContainer"))
                 .onChanged { value in
                     if dragStartPanelWidth == nil {
                         dragStartPanelWidth = effectivePanelWidth
@@ -807,11 +849,13 @@ public struct ArtistsView: View, Equatable {
                     }
                     if let start = dragStartPanelWidth {
                         let proposed = start + value.translation.width
-                        let clamped = min(maxPanelWidth, max(minPanelWidth, proposed))
-                        var transaction = Transaction()
-                        transaction.animation = nil
-                        withTransaction(transaction) {
-                            panelWidth = clamped
+                        let clamped = min(maxPanelWidth, max(minPanelWidth, proposed)).rounded()
+                        if panelWidth != clamped {
+                            var transaction = Transaction()
+                            transaction.animation = nil
+                            withTransaction(transaction) {
+                                panelWidth = clamped
+                            }
                         }
                     }
                 }
@@ -873,8 +917,8 @@ public struct ArtistsView: View, Equatable {
     
     private var topToolbarContainer: some View {
         ViewThatFits(in: .horizontal) {
-            wideTopToolbarLayout(isCompactSegmented: false, minWidth: 740)
-            wideTopToolbarLayout(isCompactSegmented: true, minWidth: 680)
+            wideTopToolbarLayout(isCompactSegmented: false, minWidth: 940)
+            wideTopToolbarLayout(isCompactSegmented: true, minWidth: 830)
             dropdownTopToolbarLayout
             compactTopToolbarLayout
             narrowTopToolbarLayout
@@ -913,6 +957,9 @@ public struct ArtistsView: View, Equatable {
     private func wideTopToolbarLayout(isCompactSegmented: Bool, minWidth: CGFloat) -> some View {
         HStack(spacing: isCompactSegmented ? 6 : 8) {
             searchFieldView
+                .fixedSize(horizontal: true, vertical: false)
+
+            artistGroupingSegmentedBar(isCompact: isCompactSegmented)
                 .fixedSize(horizontal: true, vertical: false)
             
             artistFormatSegmentedBar(isCompact: isCompactSegmented)
@@ -953,6 +1000,9 @@ public struct ArtistsView: View, Equatable {
         HStack(spacing: 6) {
             searchFieldView
                 .fixedSize(horizontal: true, vertical: false)
+
+            artistGroupingSegmentedBar(isCompact: true)
+                .fixedSize(horizontal: true, vertical: false)
             
             artistFormatDropdownMenu
                 .fixedSize(horizontal: true, vertical: false)
@@ -991,6 +1041,9 @@ public struct ArtistsView: View, Equatable {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 searchFieldView
+
+                artistGroupingSegmentedBar(isCompact: true)
+                    .fixedSize(horizontal: true, vertical: false)
                 
                 Spacer(minLength: 4)
                 
@@ -1070,11 +1123,22 @@ public struct ArtistsView: View, Equatable {
             }
             
             ScrollView(.horizontal, showsIndicators: false) {
-                artistFormatSegmentedBar(isCompact: true)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.vertical, 1)
+                HStack(spacing: 6) {
+                    artistGroupingSegmentedBar(isCompact: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                    artistFormatSegmentedBar(isCompact: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.vertical, 1)
             }
         }
+    }
+
+    private func artistGroupingSegmentedBar(isCompact: Bool = false) -> some View {
+        ArtistGroupingSegmentedBarView(
+            selectedModeRaw: $groupingModeRaw,
+            isCompact: isCompact
+        )
     }
     
     private func artistFormatSegmentedBar(isCompact: Bool = false) -> some View {
@@ -1815,6 +1879,7 @@ public struct ArtistsView: View, Equatable {
                         index: index + 1,
                         track: track,
                         artistName: artist.name,
+                        groupingMode: groupingMode,
                         albumTracks: album.tracks,
                         isPlayingThis: isPlayingNow && (currentPlayingId == track.id),
                         widthTier: detailWidthTier,
@@ -2127,6 +2192,58 @@ private struct ArtistFormatDropdownMenuView: View {
 }
 
 // -----------------------------------------------------------------------------
+// ARTIST GROUPING SEGMENTED BAR (TOP TOOLBAR LIQUID GLASS CAPSULE)
+// -----------------------------------------------------------------------------
+private struct ArtistGroupingSegmentedBarView: View {
+    @Binding var selectedModeRaw: String
+    var isCompact: Bool = false
+
+    @Namespace private var highlightNamespace
+    @State private var activeHighlightId: String = ArtistGroupingMode.artist.rawValue
+
+    var body: some View {
+        HStack(spacing: isCompact ? 2 : 4) {
+            ForEach(ArtistGroupingMode.allCases) { mode in
+                let opt = FilterOption(id: mode.rawValue, title: mode.rawValue, icon: nil, isHiRes: false)
+                ArtistFormatTabPillView(
+                    option: opt,
+                    isSelected: activeHighlightId == mode.rawValue,
+                    isCompact: isCompact,
+                    namespace: highlightNamespace,
+                    onSelect: {
+                        guard selectedModeRaw != mode.rawValue else { return }
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                            activeHighlightId = mode.rawValue
+                            selectedModeRaw = mode.rawValue
+                        }
+                    }
+                )
+            }
+        }
+        .padding(3)
+        .frame(height: 38)
+        .background(Color.white.opacity(0.04))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color.white.opacity(0.10), lineWidth: 0.8)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Switch between Track Artist and Album Artist grouping (ideal for OSTs, BGMs, and collaborations)")
+        .onAppear {
+            activeHighlightId = selectedModeRaw
+        }
+        .onChange(of: selectedModeRaw) { _, newValue in
+            if activeHighlightId != newValue {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                    activeHighlightId = newValue
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
 // ARTIST FORMAT SEGMENTED BAR (MATCHED GEOMETRY SLIDING LIQUID GLASS LENS)
 // -----------------------------------------------------------------------------
 private struct ArtistFormatSegmentedBarView: View {
@@ -2325,6 +2442,7 @@ private struct ArtistTrackRowView: View, Equatable {
     let index: Int
     let track: Track
     let artistName: String
+    let groupingMode: ArtistGroupingMode
     let albumTracks: [Track]
     let isPlayingThis: Bool
     let widthTier: ArtistDetailWidthTier
@@ -2340,6 +2458,7 @@ private struct ArtistTrackRowView: View, Equatable {
         lhs.index == rhs.index &&
         lhs.track == rhs.track &&
         lhs.artistName == rhs.artistName &&
+        lhs.groupingMode == rhs.groupingMode &&
         lhs.isPlayingThis == rhs.isPlayingThis &&
         lhs.widthTier == rhs.widthTier
     }
@@ -2399,7 +2518,30 @@ private struct ArtistTrackRowView: View, Equatable {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 
-                if let feat = track.featuredDisplayString(primaryArtist: artistName) {
+                if groupingMode == .albumArtist {
+                    let trackArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trackArtist.isEmpty && trackArtist.localizedCaseInsensitiveCompare(artistName) != .orderedSame {
+                        if trackArtist.lowercased().hasPrefix(artistName.lowercased()),
+                           let feat = track.featuredDisplayString(primaryArtist: artistName) {
+                            HStack(spacing: 4) {
+                                Text("feat.")
+                                    .font(WalkmanFont.badge)
+                                    .foregroundStyle(WalkmanTheme.silverLight)
+                                Text(feat)
+                                    .font(WalkmanFont.subheadline)
+                                    .foregroundStyle(WalkmanTheme.silverMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        } else {
+                            Text(trackArtist)
+                                .font(WalkmanFont.subheadline)
+                                .foregroundStyle(WalkmanTheme.silverMuted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                } else if let feat = track.featuredDisplayString(primaryArtist: artistName) {
                     HStack(spacing: 4) {
                         Text("feat.")
                             .font(WalkmanFont.badge)
