@@ -53,6 +53,7 @@ public final class LibraryScanner: @unchecked Sendable {
         sqlite3_exec(db, "ALTER TABLE tracks_cache ADD COLUMN senseme_channels TEXT DEFAULT '';", nil, nil, nil)
         sqlite3_exec(db, "ALTER TABLE tracks_cache ADD COLUMN senseme_highlight_sec REAL DEFAULT 0;", nil, nil, nil)
         sqlite3_exec(db, "ALTER TABLE tracks_cache ADD COLUMN album_artist TEXT DEFAULT '';", nil, nil, nil)
+        sqlite3_exec(db, "ALTER TABLE tracks_cache ADD COLUMN album_artist_checked INTEGER DEFAULT 0;", nil, nil, nil)
         return db
     }
 
@@ -121,6 +122,7 @@ public final class LibraryScanner: @unchecked Sendable {
                 var cachedTracks: [String: Track] = [:]
                 var cachedMtimes: [String: Double] = [:]
                 var cachedSizes: [String: Int64] = [:]
+                var cachedAlbumArtistChecked: [String: Bool] = [:]
                 var albumsSet = Set<String>()
                 var artistsSet = Set<String>()
                 var repairedRelPathRows: [(fullPath: String, relPath: String)] = []
@@ -131,7 +133,7 @@ public final class LibraryScanner: @unchecked Sendable {
                     SELECT full_path, mtime, size, format, title, artist, album, track_num, year, genre,
                            duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
                            is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec,
-                           album_artist
+                           album_artist, album_artist_checked
                     FROM tracks_cache
                     WHERE full_path LIKE ?;
                     """
@@ -175,6 +177,8 @@ public final class LibraryScanner: @unchecked Sendable {
                                 let sChannels = channelsStr.isEmpty ? [] : channelsStr.components(separatedBy: ",")
                                 let sHighlight = sqlite3_column_double(stmt, 22)
                                 let rawAlbumArtist = sqlite3_column_text(stmt, 23).map { String(cString: $0) } ?? ""
+                                let aaChecked = sqlite3_column_int(stmt, 24) != 0
+                                cachedAlbumArtistChecked[fPath] = aaChecked || !rawAlbumArtist.isEmpty
 
                                 let cleanTitle = WalkmanEngine.sanitizeWalkmanText(title)
                                 let cleanArtist = WalkmanEngine.sanitizeWalkmanText(artist, stripExplicitMarkers: false)
@@ -222,7 +226,7 @@ public final class LibraryScanner: @unchecked Sendable {
                 // 2. Quickly reconcile with directory entries
                 var finalTracks: [Track] = []
                 var pendingEnrichment: [(path: String, size: Int64, mtime: Double, relPath: String, ext: String)] = []
-                var repairedRows: [(fullPath: String, year: String, genre: String)] = []
+                var repairedRows: [(fullPath: String, year: String, genre: String, albumArtist: String)] = []
 
                 for scanDir in validDirs {
                     if let enumerator = fileManager.enumerator(
@@ -246,17 +250,32 @@ public final class LibraryScanner: @unchecked Sendable {
 
                             if let cached = cachedTracks[fullPath], cached.durationSeconds > 0,
                                abs(cachedMtime - curMtime) < 1.0, cachedSize == curSize {
-                                // Fast-enrich cached track if missing year or genre (e.g. from legacy scanner)
-                                if (cached.year.isEmpty || cached.genre.isEmpty) {
-                                    if let meta = AudioTagger.shared.readMetadata(fileURL: fileURL), (!meta.year.isEmpty || !meta.genre.isEmpty) {
+                                // Fast-enrich cached track if missing year/genre or legacy row without album_artist check
+                                let needsAlbumArtistCheck = cached.albumArtist.isEmpty && !(cachedAlbumArtistChecked[fullPath] ?? false)
+                                if cached.year.isEmpty || cached.genre.isEmpty || needsAlbumArtistCheck {
+                                    if let meta = AudioTagger.shared.readMetadata(fileURL: fileURL) {
                                         var updatedTrack = cached
-                                        if updatedTrack.year.isEmpty && !meta.year.isEmpty { updatedTrack.year = meta.year }
-                                        if updatedTrack.genre.isEmpty && !meta.genre.isEmpty { updatedTrack.genre = meta.genre }
-                                        finalTracks.append(updatedTrack)
-                                        artistsSet.insert(updatedTrack.artist)
-                                        albumsSet.insert("\(updatedTrack.artist) - \(updatedTrack.album)")
-                                        repairedRows.append((fullPath, updatedTrack.year, updatedTrack.genre))
-                                        continue
+                                        var didChange = false
+                                        if updatedTrack.year.isEmpty && !meta.year.isEmpty {
+                                            updatedTrack.year = meta.year
+                                            didChange = true
+                                        }
+                                        if updatedTrack.genre.isEmpty && !meta.genre.isEmpty {
+                                            updatedTrack.genre = meta.genre
+                                            didChange = true
+                                        }
+                                        let cleanAA = WalkmanEngine.sanitizeWalkmanText(meta.albumArtist, stripExplicitMarkers: false)
+                                        if updatedTrack.albumArtist.isEmpty && !cleanAA.isEmpty {
+                                            updatedTrack.albumArtist = cleanAA
+                                            didChange = true
+                                        }
+                                        if didChange || needsAlbumArtistCheck {
+                                            finalTracks.append(updatedTrack)
+                                            artistsSet.insert(updatedTrack.artist)
+                                            albumsSet.insert("\(updatedTrack.artist) - \(updatedTrack.album)")
+                                            repairedRows.append((fullPath, updatedTrack.year, updatedTrack.genre, updatedTrack.albumArtist))
+                                            continue
+                                        }
                                     }
                                 }
                                 finalTracks.append(cached)
@@ -270,17 +289,18 @@ public final class LibraryScanner: @unchecked Sendable {
                     }
                 }
 
-                // Batch-update any repaired rows with restored year/genre
+                // Batch-update any repaired rows with restored year/genre/album_artist
                 if !repairedRows.isEmpty {
                     if let db = self.getDB() {
                         sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-                        let updateSql = "UPDATE tracks_cache SET year = ?, genre = ? WHERE full_path = ?;"
+                        let updateSql = "UPDATE tracks_cache SET year = ?, genre = ?, album_artist = ?, album_artist_checked = 1 WHERE full_path = ?;"
                         var uStmt: OpaquePointer?
                         if sqlite3_prepare_v2(db, updateSql, -1, &uStmt, nil) == SQLITE_OK {
                             for row in repairedRows {
                                 sqlite3_bind_text(uStmt, 1, (row.year as NSString).utf8String, -1, SQLITE_TRANSIENT)
                                 sqlite3_bind_text(uStmt, 2, (row.genre as NSString).utf8String, -1, SQLITE_TRANSIENT)
-                                sqlite3_bind_text(uStmt, 3, (row.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                                sqlite3_bind_text(uStmt, 3, (row.albumArtist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                                sqlite3_bind_text(uStmt, 4, (row.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
                                 sqlite3_step(uStmt)
                                 sqlite3_reset(uStmt)
                             }
@@ -302,8 +322,8 @@ public final class LibraryScanner: @unchecked Sendable {
                     let insertSql = """
                     INSERT OR REPLACE INTO tracks_cache
                     (full_path, mtime, size, format, title, artist, album, track_num, year, genre, duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
-                     is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec, album_artist)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec, album_artist, album_artist_checked)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
                     """
                     var insStmt: OpaquePointer?
                     if let db = db {
@@ -635,7 +655,8 @@ public final class LibraryScanner: @unchecked Sendable {
             year = CASE WHEN ? != '' THEN ? ELSE year END,
             genre = CASE WHEN ? != '' THEN ? ELSE genre END,
             has_artwork = CASE WHEN ? >= 0 THEN ? ELSE has_artwork END,
-            mtime = ?
+            mtime = ?,
+            album_artist_checked = CASE WHEN ? != 0 THEN 1 ELSE album_artist_checked END
         WHERE full_path = ?;
         """
         var stmt: OpaquePointer?
@@ -649,6 +670,7 @@ public final class LibraryScanner: @unchecked Sendable {
             let gStr = ((genre ?? "") as NSString).utf8String
             let pStr = (fullPath as NSString).utf8String
             let artVal: Int32 = hasArtwork == nil ? -1 : (hasArtwork! ? 1 : 0)
+            let aaCheckedFlag: Int32 = albumArtist != nil ? 1 : 0
             
             sqlite3_bind_text(stmt, 1, tStr, -1, SQLITE_TRANSIENT)
             sqlite3_bind_text(stmt, 2, tStr, -1, SQLITE_TRANSIENT)
@@ -667,7 +689,8 @@ public final class LibraryScanner: @unchecked Sendable {
             sqlite3_bind_int(stmt, 15, artVal)
             sqlite3_bind_int(stmt, 16, artVal)
             sqlite3_bind_double(stmt, 17, curMtime)
-            sqlite3_bind_text(stmt, 18, pStr, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 18, aaCheckedFlag)
+            sqlite3_bind_text(stmt, 19, pStr, -1, SQLITE_TRANSIENT)
             
             sqlite3_step(stmt)
             sqlite3_finalize(stmt)

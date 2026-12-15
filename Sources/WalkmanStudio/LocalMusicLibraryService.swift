@@ -120,6 +120,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
 
         sqlite3_exec(db, schema, nil, nil, nil)
         sqlite3_exec(db, "ALTER TABLE local_library_tracks ADD COLUMN album_artist TEXT DEFAULT '';", nil, nil, nil)
+        sqlite3_exec(db, "ALTER TABLE local_library_tracks ADD COLUMN album_artist_checked INTEGER DEFAULT 0;", nil, nil, nil)
     }
 
     // -------------------------------------------------------------------------
@@ -161,11 +162,12 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
 
         // 2. Load Tracks
         var loadedTracks: [Track] = []
+        var pathsNeedingAlbumArtistBackfill: [String] = []
         let trackQuery = """
         SELECT full_path, mtime, size, format, title, artist, album, track_num, year, genre,
                duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
                is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec,
-               album_artist
+               album_artist, album_artist_checked
         FROM local_library_tracks;
         """
         var tStmt: OpaquePointer?
@@ -199,10 +201,14 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 let sChannels = channelsStr.isEmpty ? [] : channelsStr.components(separatedBy: ",")
                 let sHighlight = sqlite3_column_double(tStmt, 22)
                 let rawAlbumArtist = sqlite3_column_text(tStmt, 23).map { String(cString: $0) } ?? ""
+                let aaChecked = sqlite3_column_int(tStmt, 24) != 0
 
                 let cleanTitle = WalkmanEngine.sanitizeWalkmanText(title)
                 let cleanArtist = WalkmanEngine.sanitizeWalkmanText(artist, stripExplicitMarkers: false)
                 let cleanAlbumArtist = WalkmanEngine.sanitizeWalkmanText(rawAlbumArtist, stripExplicitMarkers: false)
+                if cleanAlbumArtist.isEmpty && !aaChecked {
+                    pathsNeedingAlbumArtistBackfill.append(fPath)
+                }
                 let cleanAlbum = WalkmanEngine.sanitizeWalkmanText(album)
                 let fallbackTitle = WalkmanEngine.sanitizeWalkmanText(URL(fileURLWithPath: fPath).deletingPathExtension().lastPathComponent)
 
@@ -241,6 +247,65 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         self.missingFolders = loadedFolders.filter { $0.isMissing }
         self.tracks = loadedTracks
         recomputeStats(with: loadedTracks)
+
+        if !pathsNeedingAlbumArtistBackfill.isEmpty {
+            backfillLegacyAlbumArtists(paths: pathsNeedingAlbumArtistBackfill)
+        }
+    }
+
+    /// One-time background backfill of `album_artist` for legacy cached local tracks.
+    private func backfillLegacyAlbumArtists(paths: [String]) {
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self = self else { return }
+            var discovered: [String: String] = [:]
+            var checkedPaths: [(path: String, albumArtist: String)] = []
+            checkedPaths.reserveCapacity(paths.count)
+
+            for path in paths {
+                let url = URL(fileURLWithPath: path)
+                guard FileManager.default.fileExists(atPath: path) else { continue }
+                let meta = AudioTagger.shared.readMetadata(fileURL: url)
+                let cleanAA = WalkmanEngine.sanitizeWalkmanText(meta?.albumArtist ?? "", stripExplicitMarkers: false)
+                checkedPaths.append((path, cleanAA))
+                if !cleanAA.isEmpty {
+                    discovered[path] = cleanAA
+                }
+            }
+
+            if !checkedPaths.isEmpty, let db = self.getDB() {
+                sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
+                let sql = "UPDATE local_library_tracks SET album_artist = ?, album_artist_checked = 1 WHERE full_path = ?;"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                    for row in checkedPaths {
+                        sqlite3_bind_text(stmt, 1, (row.albumArtist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_bind_text(stmt, 2, (row.path as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                        sqlite3_step(stmt)
+                        sqlite3_reset(stmt)
+                    }
+                    sqlite3_finalize(stmt)
+                }
+                sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+                sqlite3_close(db)
+            }
+
+            guard !discovered.isEmpty else { return }
+            let finalDiscovered = discovered
+            await MainActor.run {
+                var changed = false
+                var updatedTracks = self.tracks
+                for i in 0..<updatedTracks.count {
+                    if let aa = finalDiscovered[updatedTracks[i].fullPath], updatedTracks[i].albumArtist.isEmpty {
+                        updatedTracks[i].albumArtist = aa
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.tracks = updatedTracks
+                    self.recomputeStats(with: updatedTracks)
+                }
+            }
+        }
     }
 
     private func recomputeStats(with trackList: [Track]) {
@@ -602,8 +667,8 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 INSERT OR REPLACE INTO local_library_tracks
                 (full_path, folder_id, mtime, size, format, title, artist, album, track_num, year, genre,
                  duration_seconds, bitrate_kbps, sample_rate, bits_per_sample, has_artwork, relative_path, date_added,
-                 is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec, album_artist)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 is_senseme, senseme_bpm, senseme_valence, senseme_arousal, senseme_channels, senseme_highlight_sec, album_artist, album_artist_checked)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
                 """
                 var insertStmt: OpaquePointer?
                 if let db = db {
@@ -772,7 +837,7 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
         if let db = getDB() {
             let sql = """
             UPDATE local_library_tracks
-            SET title = ?, artist = ?, album_artist = ?, album = ?, track_num = ?, year = ?, genre = ?
+            SET title = ?, artist = ?, album_artist = ?, album = ?, track_num = ?, year = ?, genre = ?, album_artist_checked = 1
             WHERE full_path = ?;
             """
             var stmt: OpaquePointer?
@@ -788,6 +853,54 @@ public final class LocalMusicLibraryService: ObservableObject, @unchecked Sendab
                 sqlite3_step(stmt)
                 sqlite3_finalize(stmt)
             }
+            sqlite3_close(db)
+        }
+    }
+
+    public func updateTracks(_ updatedList: [Track]) {
+        guard !updatedList.isEmpty else { return }
+        var map: [String: Track] = [:]
+        for tr in updatedList {
+            map[tr.fullPath] = tr
+        }
+        var didModifyInMemory = false
+        var newTracks = tracks
+        for i in 0..<newTracks.count {
+            if let updated = map[newTracks[i].fullPath] {
+                newTracks[i] = updated
+                didModifyInMemory = true
+            }
+        }
+        if didModifyInMemory {
+            tracks = newTracks
+            recomputeStats(with: newTracks)
+        }
+
+        // Commit batch metadata updates to SQLite
+        if let db = getDB() {
+            sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
+            let sql = """
+            UPDATE local_library_tracks
+            SET title = ?, artist = ?, album_artist = ?, album = ?, track_num = ?, year = ?, genre = ?, album_artist_checked = 1
+            WHERE full_path = ?;
+            """
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                for track in updatedList {
+                    sqlite3_bind_text(stmt, 1, (track.title as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 2, (track.artist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 3, (track.albumArtist as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 4, (track.album as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 5, (track.trackNum as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 6, (track.year as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 7, (track.genre as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(stmt, 8, (track.fullPath as NSString).utf8String, -1, SQLITE_TRANSIENT)
+                    sqlite3_step(stmt)
+                    sqlite3_reset(stmt)
+                }
+                sqlite3_finalize(stmt)
+            }
+            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
             sqlite3_close(db)
         }
     }
