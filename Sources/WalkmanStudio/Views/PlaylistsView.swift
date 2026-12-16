@@ -1322,6 +1322,7 @@ public struct PlaylistsView: View {
                     )
                     .shadow(color: Color.black.opacity(0.25), radius: 5, x: 0, y: 2)
                 }
+                .coordinateSpace(name: "playlistsSplitContainer")
             }
         }
         .onAppear {
@@ -1515,11 +1516,13 @@ public struct PlaylistsView: View {
         }
         .frame(width: 14)
         .onHover { hovering in
-            isSplitterHovered = hovering
+            if isSplitterHovered != hovering {
+                isSplitterHovered = hovering
+            }
             updateResizeCursor(hovering: hovering)
         }
         .gesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("playlistsSplitContainer"))
                 .onChanged { value in
                     if dragStartSidebarWidth == nil {
                         dragStartSidebarWidth = effectiveWidth
@@ -1528,14 +1531,21 @@ public struct PlaylistsView: View {
                     }
                     if let start = dragStartSidebarWidth {
                         let proposed = start + value.translation.width
-                        let clamped = min(maxWidth, max(minWidth, proposed))
-                        sidebarWidth = clamped
-                        storedSidebarWidth = Double(clamped)
+                        let clamped = min(maxWidth, max(minWidth, proposed)).rounded()
+                        if sidebarWidth != clamped {
+                            var transaction = Transaction()
+                            transaction.animation = nil
+                            withTransaction(transaction) {
+                                sidebarWidth = clamped
+                            }
+                        }
                     }
                 }
                 .onEnded { _ in
                     dragStartSidebarWidth = nil
                     isSplitterDragging = false
+                    let finalWidth = min(maxWidth, max(minWidth, sidebarWidth)).rounded()
+                    storedSidebarWidth = Double(finalWidth)
                     updateResizeCursor(hovering: isSplitterHovered)
                 }
         )
