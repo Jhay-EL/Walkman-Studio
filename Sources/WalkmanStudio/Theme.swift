@@ -651,23 +651,43 @@ public struct TableScrollInsetModifier: NSViewRepresentable {
         var attempts = 0
         while let c = current, attempts < 10 {
             if let tableView = findTableView(in: c), let scrollView = tableView.enclosingScrollView {
-                // AppKit offsets scrollers by contentInsets + scrollerInsets; negate bottomInset on
-                // scrollerInsets so the horizontal scrollbar stays anchored at the bottom edge
-                // instead of floating mid-table over rows while preserving 88pt row clearance.
+                // Keep NSScrollView.contentInsets at zero so AppKit anchors the horizontal
+                // scrollbar flush against the bottom edge of the window instead of floating
+                // 88pt up across table rows, and apply the bottom clearance directly to
+                // NSClipView.contentInsets so the final rows still scroll clear of the player bar.
                 scrollView.automaticallyAdjustsContentInsets = false
                 scrollView.scrollerStyle = .overlay
                 scrollView.autohidesScrollers = true
                 scrollView.verticalScroller?.scrollerStyle = .overlay
                 scrollView.horizontalScroller?.scrollerStyle = .overlay
-                let targetContentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
-                let targetScrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: -bottomInset, right: 0)
+
+                let headerHeight = tableView.headerView?.frame.height ?? 0
+                let topInset = headerHeight > 0 ? headerHeight : scrollView.contentView.contentInsets.top
+                let targetScrollInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+                let targetClipInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+
                 var needsTile = false
-                if scrollView.contentInsets.bottom != bottomInset {
-                    scrollView.contentInsets = targetContentInsets
+                if scrollView.contentInsets.top != 0 ||
+                    scrollView.contentInsets.left != 0 ||
+                    scrollView.contentInsets.bottom != 0 ||
+                    scrollView.contentInsets.right != 0 {
+                    scrollView.contentInsets = targetScrollInsets
                     needsTile = true
                 }
-                if scrollView.scrollerInsets.bottom != -bottomInset {
-                    scrollView.scrollerInsets = targetScrollerInsets
+                if scrollView.scrollerInsets.top != 0 ||
+                    scrollView.scrollerInsets.left != 0 ||
+                    scrollView.scrollerInsets.bottom != 0 ||
+                    scrollView.scrollerInsets.right != 0 {
+                    scrollView.scrollerInsets = targetScrollInsets
+                    needsTile = true
+                }
+                if scrollView.contentView.automaticallyAdjustsContentInsets {
+                    scrollView.contentView.automaticallyAdjustsContentInsets = false
+                    needsTile = true
+                }
+                if scrollView.contentView.contentInsets.top != targetClipInsets.top ||
+                    scrollView.contentView.contentInsets.bottom != targetClipInsets.bottom {
+                    scrollView.contentView.contentInsets = targetClipInsets
                     needsTile = true
                 }
                 if needsTile {
