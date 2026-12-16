@@ -9,8 +9,8 @@ if [ -z "$SDKROOT" ] && [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.
     export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 fi
 
-VERSION="3.1.3"
-BUILD_NUM="313"
+VERSION="3.2.0"
+BUILD_NUM="320"
 export WALKMAN_VERSION="$VERSION"
 export WALKMAN_BUILD_NUM="$BUILD_NUM"
 DIST_DIR="$DIR/dist"
@@ -77,28 +77,30 @@ shasum -a 256 *.zip *.dmg > SHA256SUMS.txt
 
 # 5. Generate Release Notes (Markdown & HTML)
 cat << 'EOF' > "$DIST_DIR/RELEASE_NOTES.md"
-# Walkman Studio v3.1.3
+# Walkman Studio v3.2.0
 
-Walkman Studio v3.1.3 refines the macOS desktop experience with a native Liquid Glass navigation sidebar, globally autohiding overlay scrollbars, centered modal sheets, an updated About Walkman Studio window, custom DMG installer artwork, and modernized async media loading across Apple Silicon (`arm64`) and Intel-based Macs (`x86_64`).
+Walkman Studio v3.2.0 introduces **Configurable & Device-Adaptive Cover Art Resolution**, **Artists vs. Album Artists** grouping with 1-click Walkman tag override, **Selective Local Library Auto-Sync** with safe manifest tracking, an **Include in Local Library?** prompt for external Walkman transfers, improved **NWZ-A15 / standalone microSD** detection, and core SQLite & M4A tagging stability fixes across Apple Silicon (`arm64`) and Intel-based Macs (`x86_64`).
 
 ---
 
-## What's New in v3.1.3
+## What's New in v3.2.0
 
-### Liquid Glass Navigation & Window Polish
-* **Native Liquid Glass Sidebar:** Added macOS `NSVisualEffectView` translucent sidebar vibrancy with specular edge highlights, refined uppercase section headers, updated badge alignment, and a `268pt` fixed sidebar column.
-* **Global Autohiding Overlay Scrollbars:** Enforced `.overlay` scroller styling and autohiding behavior application-wide so scrollbars stay out of the way until scrolling regardless of system scrollbar preferences.
-* **Centered Modal Sheets & Native Window Controls:** Centered the About dialog and modal sheets cleanly over the full main window while preserving native macOS traffic light sizing and positioning.
-* **Refined Action Buttons:** Enlarged the Device Overview action controls (*Select Storage Folder...*, *Detect Drives*, *Mac Transfer Guide*) to `44pt` height with larger icons and typography, and restyled the Duplicates **Rescan** button from gold to Liquid Glass.
+### Configurable & Device-Adaptive Cover Art Resolution
+* **Topbar Menu Control:** Added a **Cover Art Resolution** submenu directly inside the macOS topbar **Walkman Studio** menu with presets for **Adaptive (Based on Device Model)**, **Standard (600 × 600)**, **Walkman Classic (800 × 800)**, **High Resolution (1200 × 1200)**, **Ultra High (1500 × 1500)**, and **Original (Up to 3000 × 3000)**, plus a live active status indicator.
+* **Smart Hardware Scaling:** Adaptive mode automatically targets `600×600` for compact/legacy Sony OS Walkmans (`NW-A10/A20/E/S/WS/B`), `800×800` for classic Sony OS Hi-Res DAPs (`NW-A30/A40/A50/ZX100/ZX300/WM1A/1Z`), and `1200×1200` for Android Walkmans (`NW-A100/A300/ZX500/ZX700/WM1AM2/ZM2`) and Local Mac Library, with bumped `0.95` Baseline RGB JPEG quality at `1200×1200+` across transfers, sync, metadata editors, and online artwork fetching.
 
-### About Walkman Studio Updates
-* **Original App Icon & Live GitHub Developer Avatar:** Updated the About header to load the bundled `AppIcon.icns` directly and display the developer's `@Jhay-EL` GitHub profile avatar via `AsyncImage` with an offline bundled fallback.
-* **Cleaner Header & Profile Card:** Removed the parenthetical build number from the version label, the architecture status pill in the header, and the `Creator` badge next to the developer name.
+### Artists vs. Album Artists & Walkman Tag Override
+* **First-Class Album Artist Support:** Added full `ALBUMARTIST` / `TPE2` / `aART` reading, writing, and SQLite indexing across FLAC, MP3, and M4A tracks, plus dedicated Album Artist fields in both the Song and Album Metadata Editors.
+* **Artists | Album Artists Toggle:** Added a Liquid Glass switcher in `ArtistsView` (both Walkman Library and Local Library) so OSTs, BGMs, and collaborative albums group cleanly under a single Album Artist.
+* **1-Click Walkman Propagation (`Sync Artist ← Album Artist`):** Added a confirmation-backed batch action to overwrite Track Artist with Album Artist so Sony OS Walkman hardware displays the same clean artist grouping on-device.
 
-### Media Engine & Build Pipeline
-* **Async AVAsset Modernization:** Replaced deprecated synchronous `AVAsset` `duration`, `metadata`, `dataValue`, and `tracks(withMediaType:)` calls with modern async `load(_:)` and `loadTracks(withMediaType:)` APIs in `AudioPlayerService`, `AudioTagger`, and `SenseMeEngine`.
-* **Branded DMG Installer:** Added custom `1x`/`2x` Retina background artwork and `dmgbuild` layout configuration (`660×400` canvas, `120pt` icons) for `.dmg` release packages.
-* **Release Build Reliability:** Resolved Swift release-mode type-checking timeouts in `DuplicatesView` and `TransferQueueItemEditorSheet`, and added an automatic CommandLineTools `SDKROOT` fallback in `build_app.sh` and `build_release.sh`.
+### Local Library Sync & External Transfer Mirroring
+* **Selective Local Library Auto-Sync:** Added per-drive sync profiles (`Sync to Walkman`) supporting **Entire Local Library** or **Selected Albums**, live diff previews (`+add / -remove`), optional auto-sync on connect, duplicate prevention (`WalkmanDuplicateGuard` + local-vs-local quality deduplication), and a Safe Sync Manifest that never touches manually copied Walkman tracks.
+* **Include in Local Library Prompt:** When transferring external Finder files to a Walkman in **Transfer & Convert**, Walkman Studio now prompts whether to mirror the hardware-optimized files into your Local Music Library (`Yes`, `No`, `Always Include`, `Never Ask`), configurable anytime in **Manage Local Folders**.
+
+### Core Stability & Hardware Compatibility
+* **NWZ-A15 & Standalone MicroSD Detection:** Improved USB identification for classic Sony OS Walkmans and expanded microSD volume heuristics (`NO NAME`, `UNTITLED`, `SDCARD`, `MICROSD`, `NWZ-`) plus accurate `.microsd` inference for manually selected folders.
+* **M4A/ALAC Tagging & SQLite Safety:** Fixed `AudioTagger.writeM4AMetadata` to preserve existing embedded artwork streams (`-map 0:v?`), restore original file timestamps, and drain `ffmpeg` stderr safely; switched all SQLite text bindings to `SQLITE_TRANSIENT` for memory safety.
 
 ---
 
@@ -106,12 +108,12 @@ Walkman Studio v3.1.3 refines the macOS desktop experience with a native Liquid 
 
 | Installer | Architecture | Target System |
 | :--- | :--- | :--- |
-| **`Walkman-Studio-3.1.3-arm64.dmg`** | Apple Silicon (`arm64`) | MacBook Air, MacBook Pro, Mac mini, Mac Studio, iMac (M1, M2, M3, M4) |
-| **`Walkman-Studio-3.1.3-intel.dmg`** | Intel (`x86_64`) | Intel-based MacBook, MacBook Pro, MacBook Air, iMac, Mac Pro |
-| **`Walkman-Studio-3.1.3-universal.dmg`** | Universal 2 (`arm64` + `x86_64`) | Universal package running natively on all Macs (macOS 13.0+) |
+| **`Walkman-Studio-3.2.0-arm64.dmg`** | Apple Silicon (`arm64`) | MacBook Air, MacBook Pro, Mac mini, Mac Studio, iMac (M1, M2, M3, M4) |
+| **`Walkman-Studio-3.2.0-intel.dmg`** | Intel (`x86_64`) | Intel-based MacBook, MacBook Pro, MacBook Air, iMac, Mac Pro |
+| **`Walkman-Studio-3.2.0-universal.dmg`** | Universal 2 (`arm64` + `x86_64`) | Universal package running natively on all Macs (macOS 13.0+) |
 
 ### Alternative Mirror
-* **Google Drive:** [Download Release Files on Google Drive](https://drive.google.com/drive/folders/1pnty8p0P32gqWK1hAaHdqQ1_joPbuOAq?usp=share_link)
+* **Google Drive:** [Download Release Files on Google Drive](https://drive.google.com/drive/folders/1_ktqccSIntsOVpPetHvYjU1e-aKTgYoB?usp=share_link)
 
 ---
 
@@ -123,33 +125,37 @@ Walkman Studio v3.1.3 refines the macOS desktop experience with a native Liquid 
 EOF
 
 cat << 'EOF' > "$DIST_DIR/RELEASE_NOTES.html"
-<h1>Walkman Studio v3.1.3</h1>
+<h1>Walkman Studio v3.2.0</h1>
 
-<p>Walkman Studio v3.1.3 refines the macOS desktop experience with a native Liquid Glass navigation sidebar, globally autohiding overlay scrollbars, centered modal sheets, an updated About Walkman Studio window, custom DMG installer artwork, and modernized async media loading across Apple Silicon (<code>arm64</code>) and Intel-based Macs (<code>x86_64</code>).</p>
+<p>Walkman Studio v3.2.0 introduces <strong>Configurable &amp; Device-Adaptive Cover Art Resolution</strong>, <strong>Artists vs. Album Artists</strong> grouping with 1-click Walkman tag override, <strong>Selective Local Library Auto-Sync</strong> with safe manifest tracking, an <strong>Include in Local Library?</strong> prompt for external Walkman transfers, improved <strong>NWZ-A15 / standalone microSD</strong> detection, and core SQLite &amp; M4A tagging stability fixes across Apple Silicon (<code>arm64</code>) and Intel-based Macs (<code>x86_64</code>).</p>
 
 <hr>
 
-<h2>What's New in v3.1.3</h2>
+<h2>What's New in v3.2.0</h2>
 
-<h3>Liquid Glass Navigation &amp; Window Polish</h3>
+<h3>Configurable &amp; Device-Adaptive Cover Art Resolution</h3>
 <ul>
-  <li><strong>Native Liquid Glass Sidebar:</strong> Added macOS <code>NSVisualEffectView</code> translucent sidebar vibrancy with specular edge highlights, refined uppercase section headers, updated badge alignment, and a <code>268pt</code> fixed sidebar column.</li>
-  <li><strong>Global Autohiding Overlay Scrollbars:</strong> Enforced <code>.overlay</code> scroller styling and autohiding behavior application-wide so scrollbars stay out of the way until scrolling regardless of system scrollbar preferences.</li>
-  <li><strong>Centered Modal Sheets &amp; Native Window Controls:</strong> Centered the About dialog and modal sheets cleanly over the full main window while preserving native macOS traffic light sizing and positioning.</li>
-  <li><strong>Refined Action Buttons:</strong> Enlarged the Device Overview action controls (<em>Select Storage Folder...</em>, <em>Detect Drives</em>, <em>Mac Transfer Guide</em>) to <code>44pt</code> height with larger icons and typography, and restyled the Duplicates <strong>Rescan</strong> button from gold to Liquid Glass.</li>
+  <li><strong>Topbar Menu Control:</strong> Added a <strong>Cover Art Resolution</strong> submenu directly inside the macOS topbar <strong>Walkman Studio</strong> menu with presets for <strong>Adaptive (Based on Device Model)</strong>, <strong>Standard (600 &times; 600)</strong>, <strong>Walkman Classic (800 &times; 800)</strong>, <strong>High Resolution (1200 &times; 1200)</strong>, <strong>Ultra High (1500 &times; 1500)</strong>, and <strong>Original (Up to 3000 &times; 3000)</strong>, plus a live active status indicator.</li>
+  <li><strong>Smart Hardware Scaling:</strong> Adaptive mode automatically targets <code>600&times;600</code> for compact/legacy Sony OS Walkmans (<code>NW-A10/A20/E/S/WS/B</code>), <code>800&times;800</code> for classic Sony OS Hi-Res DAPs (<code>NW-A30/A40/A50/ZX100/ZX300/WM1A/1Z</code>), and <code>1200&times;1200</code> for Android Walkmans (<code>NW-A100/A300/ZX500/ZX700/WM1AM2/ZM2</code>) and Local Mac Library, with bumped <code>0.95</code> Baseline RGB JPEG quality at <code>1200&times;1200+</code> across transfers, sync, metadata editors, and online artwork fetching.</li>
 </ul>
 
-<h3>About Walkman Studio Updates</h3>
+<h3>Artists vs. Album Artists &amp; Walkman Tag Override</h3>
 <ul>
-  <li><strong>Original App Icon &amp; Live GitHub Developer Avatar:</strong> Updated the About header to load the bundled <code>AppIcon.icns</code> directly and display the developer's <code>@Jhay-EL</code> GitHub profile avatar via <code>AsyncImage</code> with an offline bundled fallback.</li>
-  <li><strong>Cleaner Header &amp; Profile Card:</strong> Removed the parenthetical build number from the version label, the architecture status pill in the header, and the <code>Creator</code> badge next to the developer name.</li>
+  <li><strong>First-Class Album Artist Support:</strong> Added full <code>ALBUMARTIST</code> / <code>TPE2</code> / <code>aART</code> reading, writing, and SQLite indexing across FLAC, MP3, and M4A tracks, plus dedicated Album Artist fields in both the Song and Album Metadata Editors.</li>
+  <li><strong>Artists | Album Artists Toggle:</strong> Added a Liquid Glass switcher in <code>ArtistsView</code> (both Walkman Library and Local Library) so OSTs, BGMs, and collaborative albums group cleanly under a single Album Artist.</li>
+  <li><strong>1-Click Walkman Propagation (<code>Sync Artist &larr; Album Artist</code>):</strong> Added a confirmation-backed batch action to overwrite Track Artist with Album Artist so Sony OS Walkman hardware displays the same clean artist grouping on-device.</li>
 </ul>
 
-<h3>Media Engine &amp; Build Pipeline</h3>
+<h3>Local Library Sync &amp; External Transfer Mirroring</h3>
 <ul>
-  <li><strong>Async AVAsset Modernization:</strong> Replaced deprecated synchronous <code>AVAsset</code> <code>duration</code>, <code>metadata</code>, <code>dataValue</code>, and <code>tracks(withMediaType:)</code> calls with modern async <code>load(_:)</code> and <code>loadTracks(withMediaType:)</code> APIs in <code>AudioPlayerService</code>, <code>AudioTagger</code>, and <code>SenseMeEngine</code>.</li>
-  <li><strong>Branded DMG Installer:</strong> Added custom <code>1x</code>/<code>2x</code> Retina background artwork and <code>dmgbuild</code> layout configuration (<code>660&times;400</code> canvas, <code>120pt</code> icons) for <code>.dmg</code> release packages.</li>
-  <li><strong>Release Build Reliability:</strong> Resolved Swift release-mode type-checking timeouts in <code>DuplicatesView</code> and <code>TransferQueueItemEditorSheet</code>, and added an automatic CommandLineTools <code>SDKROOT</code> fallback in <code>build_app.sh</code> and <code>build_release.sh</code>.</li>
+  <li><strong>Selective Local Library Auto-Sync:</strong> Added per-drive sync profiles (<code>Sync to Walkman</code>) supporting <strong>Entire Local Library</strong> or <strong>Selected Albums</strong>, live diff previews (<code>+add / -remove</code>), optional auto-sync on connect, duplicate prevention (<code>WalkmanDuplicateGuard</code> + local-vs-local quality deduplication), and a Safe Sync Manifest that never touches manually copied Walkman tracks.</li>
+  <li><strong>Include in Local Library Prompt:</strong> When transferring external Finder files to a Walkman in <strong>Transfer &amp; Convert</strong>, Walkman Studio now prompts whether to mirror the hardware-optimized files into your Local Music Library (<code>Yes</code>, <code>No</code>, <code>Always Include</code>, <code>Never Ask</code>), configurable anytime in <strong>Manage Local Folders</strong>.</li>
+</ul>
+
+<h3>Core Stability &amp; Hardware Compatibility</h3>
+<ul>
+  <li><strong>NWZ-A15 &amp; Standalone MicroSD Detection:</strong> Improved USB identification for classic Sony OS Walkmans and expanded microSD volume heuristics (<code>NO NAME</code>, <code>UNTITLED</code>, <code>SDCARD</code>, <code>MICROSD</code>, <code>NWZ-</code>) plus accurate <code>.microsd</code> inference for manually selected folders.</li>
+  <li><strong>M4A/ALAC Tagging &amp; SQLite Safety:</strong> Fixed <code>AudioTagger.writeM4AMetadata</code> to preserve existing embedded artwork streams (<code>-map 0:v?</code>), restore original file timestamps, and drain <code>ffmpeg</code> stderr safely; switched all SQLite text bindings to <code>SQLITE_TRANSIENT</code> for memory safety.</li>
 </ul>
 
 <hr>
@@ -166,17 +172,17 @@ cat << 'EOF' > "$DIST_DIR/RELEASE_NOTES.html"
   </thead>
   <tbody>
     <tr>
-      <td><strong><code>Walkman-Studio-3.1.3-arm64.dmg</code></strong></td>
+      <td><strong><code>Walkman-Studio-3.2.0-arm64.dmg</code></strong></td>
       <td>Apple Silicon (<code>arm64</code>)</td>
       <td>MacBook Air, MacBook Pro, Mac mini, Mac Studio, iMac (M1, M2, M3, M4)</td>
     </tr>
     <tr>
-      <td><strong><code>Walkman-Studio-3.1.3-intel.dmg</code></strong></td>
+      <td><strong><code>Walkman-Studio-3.2.0-intel.dmg</code></strong></td>
       <td>Intel (<code>x86_64</code>)</td>
       <td>Intel-based MacBook, MacBook Pro, MacBook Air, iMac, Mac Pro</td>
     </tr>
     <tr>
-      <td><strong><code>Walkman-Studio-3.1.3-universal.dmg</code></strong></td>
+      <td><strong><code>Walkman-Studio-3.2.0-universal.dmg</code></strong></td>
       <td>Universal 2 (<code>arm64</code> + <code>x86_64</code>)</td>
       <td>Universal package running natively on all Macs (macOS 13.0+)</td>
     </tr>
@@ -184,7 +190,7 @@ cat << 'EOF' > "$DIST_DIR/RELEASE_NOTES.html"
 </table>
 
 <h3>Alternative Mirror</h3>
-<p><strong>Google Drive:</strong> <a href="https://drive.google.com/drive/folders/1pnty8p0P32gqWK1hAaHdqQ1_joPbuOAq?usp=share_link" target="_blank" rel="noopener noreferrer">Download Release Files on Google Drive</a></p>
+<p><strong>Google Drive:</strong> <a href="https://drive.google.com/drive/folders/1_ktqccSIntsOVpPetHvYjU1e-aKTgYoB?usp=share_link" target="_blank" rel="noopener noreferrer">Download Release Files on Google Drive</a></p>
 
 <hr>
 

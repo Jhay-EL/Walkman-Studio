@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v3.1.3-brightgreen?style=for-the-badge" alt="Release v3.1.3" />
+  <img src="https://img.shields.io/badge/Release-v3.2.0-brightgreen?style=for-the-badge" alt="Release v3.2.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%2013%2B-black?style=for-the-badge&logo=apple" alt="macOS 13+" />
   <img src="https://img.shields.io/badge/Language-Swift%205.9%2B-orange?style=for-the-badge&logo=swift" alt="Swift 5.9+" />
   <img src="https://img.shields.io/badge/Architecture-Universal%20(arm64%20%2F%20x86__64)-blue?style=for-the-badge" alt="Universal Architecture" />
@@ -28,11 +28,11 @@ A native macOS desktop app for managing **Classic Sony OS** and **Android** Sony
 
 | Package | Architecture | Supported Mac Models | Download |
 | :--- | :--- | :--- | :--- |
-| **Apple Silicon DMG** | `arm64` | Macs with M1, M2, M3, M4, M5, or M6 series chips | [Walkman-Studio-3.1.3-arm64.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-arm64.dmg) |
-| **Intel Mac DMG** | `x86_64` | Intel-based MacBook, iMac, Mac mini, Mac Pro | [Walkman-Studio-3.1.3-intel.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-intel.dmg) |
-| **Universal 2 DMG** | `arm64` + `x86_64` | Single native package for all Macs | [Walkman-Studio-3.1.3-universal.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.1.3/Walkman-Studio-3.1.3-universal.dmg) |
+| **Apple Silicon DMG** | `arm64` | Macs with M1, M2, M3, M4, M5, or M6 series chips | [Walkman-Studio-3.2.0-arm64.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.2.0/Walkman-Studio-3.2.0-arm64.dmg) |
+| **Intel Mac DMG** | `x86_64` | Intel-based MacBook, iMac, Mac mini, Mac Pro | [Walkman-Studio-3.2.0-intel.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.2.0/Walkman-Studio-3.2.0-intel.dmg) |
+| **Universal 2 DMG** | `arm64` + `x86_64` | Single native package for all Macs | [Walkman-Studio-3.2.0-universal.dmg](https://github.com/Jhay-EL/Walkman-Studio/releases/download/v3.2.0/Walkman-Studio-3.2.0-universal.dmg) |
 
-* **Alternative Mirror:** Standalone `.zip` archives, `.dmg` installers, and `SHA256SUMS.txt` are also hosted on the [Google Drive Mirror](https://drive.google.com/drive/folders/1pnty8p0P32gqWK1hAaHdqQ1_joPbuOAq?usp=share_link).
+* **Alternative Mirror:** Standalone `.zip` archives, `.dmg` installers, and `SHA256SUMS.txt` are also hosted on the [Google Drive Mirror](https://drive.google.com/drive/folders/1_ktqccSIntsOVpPetHvYjU1e-aKTgYoB?usp=share_link).
 * **Choosing a build:** Pick `arm64` on Apple Silicon for the smallest download, `intel` on x86_64 Macs, or `universal` to cover both architectures.
 
 ### Requirements
@@ -43,22 +43,24 @@ A native macOS desktop app for managing **Classic Sony OS** and **Android** Sony
 
 ---
 
-## What's New in v3.1.3
+## What's New in v3.2.0
 
-### Liquid Glass Navigation & Window Polish
-* **Native Liquid Glass Sidebar:** Added macOS `NSVisualEffectView` translucent sidebar vibrancy with specular edge highlights, refined uppercase section headers, updated badge alignment, and a `268pt` fixed sidebar column.
-* **Global Autohiding Overlay Scrollbars:** Enforced `.overlay` scroller styling and autohiding behavior application-wide so scrollbars stay out of the way until scrolling regardless of system scrollbar preferences.
-* **Centered Modal Sheets & Native Window Controls:** Centered the About dialog and modal sheets cleanly over the full main window while preserving native macOS traffic light sizing and positioning.
-* **Refined Action Buttons:** Enlarged the Device Overview action controls (*Select Storage Folder...*, *Detect Drives*, *Mac Transfer Guide*) to `44pt` height with larger icons and typography, and restyled the Duplicates **Rescan** button from gold to Liquid Glass.
+### Configurable & Device-Adaptive Cover Art Resolution
+* **Topbar Menu Control:** Added a **Cover Art Resolution** submenu directly inside the macOS topbar **Walkman Studio** menu with presets for **Adaptive (Based on Device Model)**, **Standard (600 × 600)**, **Walkman Classic (800 × 800)**, **High Resolution (1200 × 1200)**, **Ultra High (1500 × 1500)**, and **Original (Up to 3000 × 3000)**, plus a live active status indicator.
+* **Smart Hardware Scaling:** Adaptive mode automatically targets `600×600` for compact/legacy Sony OS Walkmans (`NW-A10/A20/E/S/WS/B`), `800×800` for classic Sony OS Hi-Res DAPs (`NW-A30/A40/A50/ZX100/ZX300/WM1A/1Z`), and `1200×1200` for Android Walkmans (`NW-A100/A300/ZX500/ZX700/WM1AM2/ZM2`) and Local Mac Library, with bumped `0.95` Baseline RGB JPEG quality at `1200×1200+` across transfers, sync, metadata editors, and online artwork fetching.
 
-### About Walkman Studio Updates
-* **Original App Icon & Live GitHub Developer Avatar:** Updated the About header to load the bundled `AppIcon.icns` directly and display the developer's `@Jhay-EL` GitHub profile avatar via `AsyncImage` with an offline bundled fallback.
-* **Cleaner Header & Profile Card:** Removed the parenthetical build number from the version label, the architecture status pill in the header, and the `Creator` badge next to the developer name.
+### Artists vs. Album Artists & Walkman Tag Override
+* **First-Class Album Artist Support:** Added full `ALBUMARTIST` / `TPE2` / `aART` reading, writing, and SQLite indexing across FLAC, MP3, and M4A tracks, plus dedicated Album Artist fields in both the Song and Album Metadata Editors.
+* **Artists | Album Artists Toggle:** Added a Liquid Glass switcher in `ArtistsView` (both Walkman Library and Local Library) so OSTs, BGMs, and collaborative albums group cleanly under a single Album Artist.
+* **1-Click Walkman Propagation (`Sync Artist ← Album Artist`):** Added a confirmation-backed batch action to overwrite Track Artist with Album Artist so Sony OS Walkman hardware displays the same clean artist grouping on-device.
 
-### Media Engine & Build Pipeline
-* **Async AVAsset Modernization:** Replaced deprecated synchronous `AVAsset` `duration`, `metadata`, `dataValue`, and `tracks(withMediaType:)` calls with modern async `load(_:)` and `loadTracks(withMediaType:)` APIs in `AudioPlayerService`, `AudioTagger`, and `SenseMeEngine`.
-* **Branded DMG Installer:** Added custom `1x`/`2x` Retina background artwork and `dmgbuild` layout configuration (`660×400` canvas, `120pt` icons) for `.dmg` release packages.
-* **Release Build Reliability:** Resolved Swift release-mode type-checking timeouts in `DuplicatesView` and `TransferQueueItemEditorSheet`, and added an automatic CommandLineTools `SDKROOT` fallback in `build_app.sh` and `build_release.sh`.
+### Local Library Sync & External Transfer Mirroring
+* **Selective Local Library Auto-Sync:** Added per-drive sync profiles (`Sync to Walkman`) supporting **Entire Local Library** or **Selected Albums**, live diff previews (`+add / -remove`), optional auto-sync on connect, duplicate prevention (`WalkmanDuplicateGuard` + local-vs-local quality deduplication), and a Safe Sync Manifest that never touches manually copied Walkman tracks.
+* **Include in Local Library Prompt:** When transferring external Finder files to a Walkman in **Transfer & Convert**, Walkman Studio now prompts whether to mirror the hardware-optimized files into your Local Music Library (`Yes`, `No`, `Always Include`, `Never Ask`), configurable anytime in **Manage Local Folders**.
+
+### Core Stability & Hardware Compatibility
+* **NWZ-A15 & Standalone MicroSD Detection:** Improved USB identification for classic Sony OS Walkmans and expanded microSD volume heuristics (`NO NAME`, `UNTITLED`, `SDCARD`, `MICROSD`, `NWZ-`) plus accurate `.microsd` inference for manually selected folders.
+* **M4A/ALAC Tagging & SQLite Safety:** Fixed `AudioTagger.writeM4AMetadata` to preserve existing embedded artwork streams (`-map 0:v?`), restore original file timestamps, and drain `ffmpeg` stderr safely; switched all SQLite text bindings to `SQLITE_TRANSIENT` for memory safety.
 
 ---
 
@@ -94,7 +96,7 @@ A native macOS desktop app for managing **Classic Sony OS** and **Android** Sony
 
 ### 1. Device Management & Hardware Compliance
 * Detects both Classic Sony OS (USB Mass Storage) and Android Walkman players with dual-drive monitoring (`Internal Flash` + `MicroSD`) and hardware model detection.
-* Enforces Walkman-safe tags and artwork automatically without re-encoding audio: binary `ID3v2.3` (`UTF-16`) MP3 tags, FLAC Vorbis comments with compliant Front Cover blocks, and Baseline RGB JPEG cover art (`<= 800x800`, non-progressive, non-CMYK).
+* Enforces Walkman-safe tags and artwork automatically without re-encoding audio: binary `ID3v2.3` (`UTF-16`) MP3 tags, FLAC Vorbis comments with compliant Front Cover blocks, and configurable / device-adaptive Baseline RGB JPEG cover art (`600×600` up to `3000×3000`, non-progressive, non-CMYK).
 * Sanitizes FAT32/exFAT filenames, runs `dot_clean`, and strips hidden macOS dotfiles (`.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`) before cleanly unmounting volumes.
 
 ### 2. Local Library & SenseMe™ Channels
