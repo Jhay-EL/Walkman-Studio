@@ -169,7 +169,7 @@ public final class OnlineMetadataService: @unchecked Sendable {
         }
 
         var request = URLRequest(url: url)
-        request.setValue("WalkmanStudio/3.1.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("WalkmanStudio/3.2.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 6.0
 
         guard let (data, response) = try? await session.data(for: request),
@@ -208,19 +208,31 @@ public final class OnlineMetadataService: @unchecked Sendable {
             year = String(releaseDate.prefix(4))
         }
 
-        // High resolution artwork: replace 100x100bb.jpg with 800x800bb.jpg
+        // High resolution artwork scaled to active Cover Art Resolution setting
         var artworkData: Data? = nil
         var artworkURL: URL? = nil
 
         if let art100 = best["artworkUrl100"] as? String {
+            let targetDim = max(600, min(3000, Int(CoverArtResolutionSettings.shared.effectiveMaxDimension())))
+            let dimToken = "\(targetDim)x\(targetDim)bb.jpg"
             let highResStr = art100
-                .replacingOccurrences(of: "100x100bb.jpg", with: "800x800bb.jpg")
-                .replacingOccurrences(of: "100x100bb.png", with: "800x800bb.jpg")
-                .replacingOccurrences(of: "60x60bb.jpg", with: "800x800bb.jpg")
+                .replacingOccurrences(of: "100x100bb.jpg", with: dimToken)
+                .replacingOccurrences(of: "100x100bb.png", with: dimToken)
+                .replacingOccurrences(of: "60x60bb.jpg", with: dimToken)
             
             if let artURL = URL(string: highResStr) {
                 artworkURL = artURL
                 artworkData = await downloadImage(from: artURL)
+            }
+            if artworkData == nil && targetDim > 800 {
+                let fallbackStr = art100
+                    .replacingOccurrences(of: "100x100bb.jpg", with: "800x800bb.jpg")
+                    .replacingOccurrences(of: "100x100bb.png", with: "800x800bb.jpg")
+                    .replacingOccurrences(of: "60x60bb.jpg", with: "800x800bb.jpg")
+                if let fallbackURL = URL(string: fallbackStr) {
+                    artworkURL = fallbackURL
+                    artworkData = await downloadImage(from: fallbackURL)
+                }
             }
         }
 
@@ -247,7 +259,7 @@ public final class OnlineMetadataService: @unchecked Sendable {
         }
 
         var request = URLRequest(url: url)
-        request.setValue("WalkmanStudio/3.1.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("WalkmanStudio/3.2.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 6.0
 
         guard let (data, response) = try? await session.data(for: request),

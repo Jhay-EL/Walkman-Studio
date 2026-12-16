@@ -8,6 +8,7 @@ public struct TransferQueueView: View {
     let onTransferComplete: () -> Void
 
     @ObservedObject private var queueService = TransferQueueService.shared
+    @ObservedObject private var coverArtSettings = CoverArtResolutionSettings.shared
 
     @State private var targetDriveId: String = ""
     @State private var targetMode: TransferTargetMode = .music
@@ -403,7 +404,7 @@ public struct TransferQueueView: View {
                             title: "Baseline RGB Art",
                             icon: "photo.badge.checkmark",
                             isOn: $optimizeArtwork,
-                            help: "Converts artwork to strict Baseline RGB JPEG (max 800x800) for Sony Walkman display engine"
+                            help: "Converts artwork to strict Baseline RGB JPEG (max \(CoverArtResolutionSettings.shared.activeDimensionLabel(isLocalTarget: isLocalDestination))) for Sony Walkman display engine"
                         )
                         toggleChip(
                             title: ".LRC Lyrics",
@@ -2031,7 +2032,7 @@ public struct TransferQueueView: View {
             let check = WalkmanEngine.shared.isBaselineRGBJPEG(data: d)
             isOpt = check.valid
             if !isOpt {
-                if let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d, maxDimension: 800) {
+                if let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d) {
                     finalArt = encoded
                     isOpt = true
                 }
@@ -2161,7 +2162,7 @@ public struct TransferQueueView: View {
                     }
 
                     if it.artworkData == nil, let artData = fetched.artworkData {
-                        if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: artData, maxDimension: 800) {
+                        if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: artData) {
                             it.artworkData = baseline
                             it.isArtworkOptimized = true
                         } else {
@@ -2169,7 +2170,7 @@ public struct TransferQueueView: View {
                         }
                     } else if it.artworkData == nil, let artURL = fetched.artworkURL {
                         if let (data, _) = try? await URLSession.shared.data(from: artURL) {
-                            if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data, maxDimension: 800) {
+                            if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data) {
                                 it.artworkData = baseline
                                 it.isArtworkOptimized = true
                             }
@@ -2178,7 +2179,7 @@ public struct TransferQueueView: View {
                 }
 
                 if let art = it.artworkData, !it.isArtworkOptimized {
-                    if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art, maxDimension: 800) {
+                    if let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art) {
                         it.artworkData = baseline
                         it.isArtworkOptimized = true
                     }
@@ -2326,7 +2327,7 @@ public struct TransferQueueView: View {
 
         if panel.runModal() == .OK, let url = panel.url {
             if let data = try? Data(contentsOf: url),
-               let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data, maxDimension: 800) {
+               let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data) {
                 if let idx = queue.firstIndex(where: { $0.id == itemId }) {
                     queue[idx].artworkData = baseline
                     queue[idx].isArtworkOptimized = true
@@ -2576,7 +2577,8 @@ public struct TransferQueueView: View {
                         }
                         var finalArtData = queue[i].artworkData
                         if optimizeArtwork, let art = finalArtData {
-                            finalArtData = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art, maxDimension: 800) ?? art
+                            let targetMax = CoverArtResolutionSettings.shared.effectiveMaxDimension(isLocalTarget: isLocalDestination)
+                            finalArtData = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art, maxDimension: targetMax) ?? art
                         }
 
                         let destExt = dest.pathExtension.lowercased()

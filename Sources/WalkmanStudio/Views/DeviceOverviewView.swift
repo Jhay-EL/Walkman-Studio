@@ -17,6 +17,7 @@ public struct DeviceOverviewView: View {
     var onOpenAbout: (() -> Void)? = nil
     var isEjecting: Bool = false
     
+    @ObservedObject private var coverArtSettings = CoverArtResolutionSettings.shared
     @State private var stats: (albums: Int, artists: Int, hiRes: Int) = (0, 0, 0)
     @State private var lastSyncedTrackCount: Int = -1
     
@@ -634,10 +635,8 @@ public struct DeviceOverviewView: View {
             VStack(spacing: 0) {
                 ComplianceRow(
                     title: "Baseline RGB JPEG Artwork",
-                    detail: deviceInfo?.isNonAndroid == false ?
-                        "Non-progressive, no CMYK, max 1280×720 / 800×800 px encoded via Apple ImageIO" :
-                        "Non-progressive, no CMYK, max 800×800 px encoded via Apple ImageIO",
-                    badge: deviceInfo?.isNonAndroid == false ? "RGB • ImageIO" : "800×800 px • ImageIO",
+                    detail: "Non-progressive, no CMYK, max \(Int(CoverArtResolutionSettings.shared.effectiveMaxDimension(for: deviceInfo)))×\(Int(CoverArtResolutionSettings.shared.effectiveMaxDimension(for: deviceInfo))) px encoded via Apple ImageIO",
+                    badge: "\(Int(CoverArtResolutionSettings.shared.effectiveMaxDimension(for: deviceInfo)))×\(Int(CoverArtResolutionSettings.shared.effectiveMaxDimension(for: deviceInfo))) px • ImageIO",
                     isEnforced: true
                 )
                 

@@ -2609,7 +2609,7 @@ private struct DirectTransferSheet: View {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(WalkmanTheme.hiResGold)
-                Text("Baseline RGB 800x800 JPEG • Strict ID3v2.3 UTF-16 • AppleDouble Cleaned")
+                Text("Baseline RGB \(CoverArtResolutionSettings.shared.activeDimensionLabel()) JPEG • Strict ID3v2.3 UTF-16 • AppleDouble Cleaned")
                     .font(.system(size: 10))
                     .foregroundStyle(WalkmanTheme.silverDark)
             }

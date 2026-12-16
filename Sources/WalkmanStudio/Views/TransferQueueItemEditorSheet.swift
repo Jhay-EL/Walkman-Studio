@@ -600,7 +600,7 @@ public struct QueueItemEditorSheet: View {
                             .font(WalkmanFont.bodyBold)
                             .foregroundStyle(.white)
 
-                        Text("Sony Walkman display chips require Baseline RGB JPEG format with a maximum resolution of 800×800. Progressive JPEGs and CMYK color profiles freeze the Walkman screen. Walkman Studio automatically converts imported artwork into strict Baseline RGB JPEG.")
+                        Text("Sony Walkman display chips require Baseline RGB JPEG format (currently configured to max \(CoverArtResolutionSettings.shared.activeDimensionLabel())). Progressive JPEGs and CMYK color profiles freeze the Walkman screen. Walkman Studio automatically converts imported artwork into strict Baseline RGB JPEG.")
                             .font(WalkmanFont.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1037,11 +1037,11 @@ public struct QueueItemEditorSheet: View {
     }
 
     private func handleNewImageData(_ data: Data) {
-        if let converted = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data, maxDimension: 800) {
+        if let converted = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: data) {
             self.coverData = converted
             self.coverImage = NSImage(data: converted)
             self.isCoverArtOptimized = true
-            self.validationStatus = (valid: true, message: "Baseline RGB JPEG (800×800) • Walkman Ready")
+            self.validationStatus = (valid: true, message: "Baseline RGB JPEG (\(CoverArtResolutionSettings.shared.activeDimensionLabel())) • Walkman Ready")
         } else {
             self.coverData = data
             self.coverImage = NSImage(data: data)
@@ -1081,12 +1081,12 @@ public struct QueueItemEditorSheet: View {
 
     private func optimizeExistingArtwork() {
         if let art = coverData,
-           let opt = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art, maxDimension: 800) {
+           let opt = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: art) {
             self.coverData = opt
             self.coverImage = NSImage(data: opt)
             self.isCoverArtOptimized = true
             self.isCoverArtModified = true
-            self.validationStatus = (valid: true, message: "Baseline RGB JPEG (800×800) • Walkman Ready")
+            self.validationStatus = (valid: true, message: "Baseline RGB JPEG (\(CoverArtResolutionSettings.shared.activeDimensionLabel())) • Walkman Ready")
         }
     }
 

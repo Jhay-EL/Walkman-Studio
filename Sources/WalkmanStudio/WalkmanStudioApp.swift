@@ -249,6 +249,8 @@ public extension NSScroller {
 
 @main
 struct WalkmanStudioApp: App {
+    @ObservedObject private var coverArtSettings = CoverArtResolutionSettings.shared
+
     init() {
         NSScroller.enableOverlayScrollersGlobally()
 
@@ -281,6 +283,30 @@ struct WalkmanStudioApp: App {
                     NotificationCenter.default.post(name: .manageLocalFolders, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+                Divider()
+                Menu("Cover Art Resolution") {
+                    Picker("Cover Art Resolution", selection: $coverArtSettings.preset) {
+                        Text(CoverArtResolutionPreset.adaptive.menuTitle)
+                            .tag(CoverArtResolutionPreset.adaptive)
+                        Divider()
+                        Text(CoverArtResolutionPreset.standard600.menuTitle)
+                            .tag(CoverArtResolutionPreset.standard600)
+                        Text(CoverArtResolutionPreset.classic800.menuTitle)
+                            .tag(CoverArtResolutionPreset.classic800)
+                        Text(CoverArtResolutionPreset.high1200.menuTitle)
+                            .tag(CoverArtResolutionPreset.high1200)
+                        Text(CoverArtResolutionPreset.ultra1500.menuTitle)
+                            .tag(CoverArtResolutionPreset.ultra1500)
+                        Text(CoverArtResolutionPreset.original3000.menuTitle)
+                            .tag(CoverArtResolutionPreset.original3000)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+
+                    Divider()
+                    Text(coverArtSettings.activeStatusSummary)
+                        .disabled(true)
+                }
             }
             CommandGroup(replacing: .newItem) {
                 Button("Manage Local Folders...") {

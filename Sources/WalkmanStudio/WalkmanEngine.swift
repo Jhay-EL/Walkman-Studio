@@ -21,20 +21,21 @@ public final class WalkmanEngine: @unchecked Sendable {
     // -----------------------------------------------------------------------
     // Hardware Constraint 1: Baseline RGB JPEG Encoder
     // -----------------------------------------------------------------------
-    public func encodeBaselineRGBJPEG(data: Data, maxDimension: CGFloat = 800) -> Data? {
+    public func encodeBaselineRGBJPEG(data: Data, maxDimension: CGFloat? = nil) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
 
+        let targetMax = maxDimension ?? CoverArtResolutionSettings.shared.effectiveMaxDimension()
         let origWidth = CGFloat(cgImage.width)
         let origHeight = CGFloat(cgImage.height)
 
         var newWidth = origWidth
         var newHeight = origHeight
 
-        if origWidth > maxDimension || origHeight > maxDimension {
-            let ratio = min(maxDimension / origWidth, maxDimension / origHeight)
+        if origWidth > targetMax || origHeight > targetMax {
+            let ratio = min(targetMax / origWidth, targetMax / origHeight)
             newWidth = (origWidth * ratio).rounded()
             newHeight = (origHeight * ratio).rounded()
         }
@@ -64,8 +65,9 @@ public final class WalkmanEngine: @unchecked Sendable {
             return nil
         }
 
+        let jpegQuality = CoverArtResolutionSettings.shared.effectiveJPEGQuality(for: targetMax)
         let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.92,
+            kCGImageDestinationLossyCompressionQuality: jpegQuality,
             kCGImagePropertyJFIFIsProgressive: false
         ]
 
@@ -75,7 +77,7 @@ public final class WalkmanEngine: @unchecked Sendable {
         return outputData as Data
     }
 
-    public func isBaselineRGBJPEG(data: Data) -> (valid: Bool, message: String) {
+    public func isBaselineRGBJPEG(data: Data, maxDimension: CGFloat? = nil) -> (valid: Bool, message: String) {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
             return (false, "Not a valid image")
@@ -84,9 +86,10 @@ public final class WalkmanEngine: @unchecked Sendable {
         let width = props[kCGImagePropertyPixelWidth] as? Int ?? 0
         let height = props[kCGImagePropertyPixelHeight] as? Int ?? 0
         let colorModel = props[kCGImagePropertyColorModel] as? String ?? ""
+        let maxPx = Int(maxDimension ?? CoverArtResolutionSettings.shared.effectiveMaxDimension())
 
-        if width > 800 || height > 800 {
-            return (false, "Resolution \(width)x\(height) exceeds max 800x800")
+        if width > maxPx || height > maxPx {
+            return (false, "Resolution \(width)x\(height) exceeds max \(maxPx)x\(maxPx)")
         }
         if colorModel != (kCGImagePropertyColorModelRGB as String) {
             return (false, "Color mode is \(colorModel), must be RGB")
@@ -97,7 +100,7 @@ public final class WalkmanEngine: @unchecked Sendable {
             return (false, "Image is Progressive JPEG (must be Baseline)")
         }
 
-        return (true, "Valid Sony Walkman Baseline RGB JPEG")
+        return (true, "Valid Baseline RGB JPEG (\(width)x\(height))")
     }
 
     // -----------------------------------------------------------------------
@@ -1220,8 +1223,9 @@ public final class WalkmanEngine: @unchecked Sendable {
     }
 
     /// Saves folder.jpg and cover.jpg Baseline RGB JPEGs in the destination album directory
-    public func writeAlbumFolderArtwork(albumDirectoryURL: URL, artworkData: Data) throws {
-        guard let baselineJPEG = encodeBaselineRGBJPEG(data: artworkData, maxDimension: 800) else { return }
+    public func writeAlbumFolderArtwork(albumDirectoryURL: URL, artworkData: Data, maxDimension: CGFloat? = nil) throws {
+        let targetMax = maxDimension ?? CoverArtResolutionSettings.shared.effectiveMaxDimension()
+        guard let baselineJPEG = encodeBaselineRGBJPEG(data: artworkData, maxDimension: targetMax) else { return }
         let names = ["cover.jpg", "folder.jpg"]
         for name in names {
             let fileURL = albumDirectoryURL.appendingPathComponent(name)

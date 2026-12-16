@@ -418,7 +418,7 @@ public final class LocalLibrarySyncService: ObservableObject {
                     // Ensure baseline JPEG artwork compliance for Walkman hardware
                     if let rawArt = AudioTagger.shared.extractCoverArt(fileURL: dest) {
                         let check = WalkmanEngine.shared.isBaselineRGBJPEG(data: rawArt)
-                        if !check.valid, let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: rawArt, maxDimension: 800) {
+                        if !check.valid, let baseline = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: rawArt) {
                             try? AudioTagger.shared.writeMetadata(
                                 fileURL: dest,
                                 title: nil,

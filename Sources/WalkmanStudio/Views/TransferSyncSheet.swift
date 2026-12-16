@@ -124,7 +124,7 @@ public struct TransferSyncSheet: View {
                     SpecRow(label: "Destination Drive", value: "\(targetDrive?.name ?? "WALKMAN") (/\(targetMode.rootFolderName)/)")
                     SpecRow(label: "Conversion Preset", value: presetDescription)
                     SpecRow(label: "Tag Standard", value: "Strict ID3v2.3 (UTF-16) & Vorbis")
-                    SpecRow(label: "Artwork Engine", value: "Baseline RGB JPEG (800×800)")
+                    SpecRow(label: "Artwork Engine", value: "Baseline RGB JPEG (\(CoverArtResolutionSettings.shared.activeDimensionLabel()))")
                     SpecRow(label: "AppleDouble Purge", value: "Clean ._* and .DS_Store ghost files")
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -1016,7 +1016,7 @@ public struct SongMetadataEditorSheet: View {
                             .font(WalkmanFont.bodyBold)
                             .foregroundStyle(.white)
 
-                        Text("Sony Walkman display chips require Baseline RGB JPEG format with a maximum resolution of 800×800. Progressive JPEGs and CMYK color profiles freeze the Walkman screen. Walkman Studio automatically converts imported artwork into strict Baseline RGB JPEG.")
+                        Text("Sony Walkman display chips require Baseline RGB JPEG format (currently configured to max \(CoverArtResolutionSettings.shared.activeDimensionLabel())). Progressive JPEGs and CMYK color profiles freeze the Walkman screen. Walkman Studio automatically converts imported artwork into strict Baseline RGB JPEG.")
                             .font(WalkmanFont.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

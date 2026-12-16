@@ -89,7 +89,7 @@ public final class TransferQueueService: ObservableObject {
                 if let d = artData {
                     let check = WalkmanEngine.shared.isBaselineRGBJPEG(data: d)
                     resolvedOpt = check.valid
-                    if !resolvedOpt, let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d, maxDimension: 800) {
+                    if !resolvedOpt, let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d) {
                         resolvedArt = encoded
                         resolvedOpt = true
                     }
@@ -153,7 +153,7 @@ public final class TransferQueueService: ObservableObject {
                 if let d = artData {
                     let check = WalkmanEngine.shared.isBaselineRGBJPEG(data: d)
                     resolvedOpt = check.valid
-                    if !resolvedOpt, let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d, maxDimension: 800) {
+                    if !resolvedOpt, let encoded = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: d) {
                         resolvedArt = encoded
                         resolvedOpt = true
                     }
@@ -263,10 +263,10 @@ public final class TransferQueueService: ObservableObject {
             }
             try FileManager.default.copyItem(at: src, to: dest)
 
-            // Hardware Compliance 1: Strict Baseline RGB JPEG Cover Art (max 800x800)
+            // Hardware Compliance 1: Strict Baseline RGB JPEG Cover Art
             var finalArtData: Data? = nil
             if let extractedArt = AudioTagger.shared.extractCoverArt(fileURL: src) {
-                finalArtData = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: extractedArt, maxDimension: 800) ?? extractedArt
+                finalArtData = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: extractedArt) ?? extractedArt
             }
 
             // Save folder.jpg inside album directory for Sony Walkman grid rendering

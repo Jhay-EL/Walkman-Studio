@@ -507,7 +507,7 @@ public struct AlbumMetadataEditorSheet: View {
             var encodedArtwork: Data? = nil
             if artModified {
                 if let raw = artDataToSave, !raw.isEmpty {
-                    encodedArtwork = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: raw, maxDimension: 800)
+                    encodedArtwork = WalkmanEngine.shared.encodeBaselineRGBJPEG(data: raw)
                 } else if artDataToSave?.isEmpty == true {
                     encodedArtwork = Data()
                 }

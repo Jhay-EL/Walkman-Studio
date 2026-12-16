@@ -1751,10 +1751,14 @@ public struct ContentView: View {
             }
         }
         .onAppear {
+            CoverArtResolutionSettings.shared.activeDeviceInfo = deviceInfo
             refreshDrives()
             AudioPlayerService.shared.fallbackTracksProvider = {
                 !tracks.isEmpty ? tracks : localLibrary.tracks
             }
+        }
+        .onChange(of: deviceInfo) { newInfo in
+            CoverArtResolutionSettings.shared.activeDeviceInfo = newInfo
         }
         .onReceive(didMountPublisher) { _ in
             refreshDrives()
